@@ -274,7 +274,49 @@ void testThresholdAndTriggerIndependence() {
     }
 }
 
+// Regression: the Apex 5 uses exact RGB deduplication. In particular,
+// a transition from (1,1,1) to (0,0,0) must reach the controller so the
+// lightbar really turns off. This exercises the writer without UHID sockets.
+void testApex5ExactRgbDeduplication() {
+    using namespace asb::dualsense;
+    using namespace std::chrono_literals;
+    auto* transport = new FakeTransport();
+    asb::flydigi::Apex5Device device{asb::flydigi::TransportPtr(transport)};
+    std::string error;
+    assert(device.verifyIdentity(error));
+    LightbarBridge lights(device, 0, LightbarBridgeOptions{1ms, true});
+    assert(!lights.failed());
+    DualSenseFeedback feedback{};
+    feedback.hasLightbar = true;
+    std::uint64_t expectedWrites = 0;
+    for (const auto color : std::array<std::array<std::uint8_t, 3>, 4>{{
+             {10, 20, 30}, {11, 20, 30}, {1, 1, 1}, {0, 0, 0}}}) {
+        feedback.lightbarRed = color[0];
+        feedback.lightbarGreen = color[1];
+        feedback.lightbarBlue = color[2];
+        lights.handle(feedback);
+        ++expectedWrites;
+        // A changed color, even by a single unit, must not be dropped.
+        assert(lights.stats().deduplicated == expectedWrites - 1);
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (!lights.failed() && lights.stats().writes < expectedWrites &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        assert(!lights.failed() && lights.stats().writes == expectedWrites);
+        lights.handle(feedback);
+        assert(lights.stats().deduplicated == expectedWrites);
+    }
+    lights.suspend(); // Join the writer before inspecting the mock transport.
+    for (unsigned offset = 20; offset < 56; ++offset)
+        assert(transport->rgbConfig()[offset] == 0);
+    lights.restore();
+    assert(!lights.failed());
+    assert(transport->rgbConfig() == asb::flydigi::buildStaticRgbPayload(32, 48, 64, 70));
+}
+
 int main() {
+    testApex5ExactRgbDeduplication();
     testRumbleGain();
     testThresholdAndTriggerIndependence();
     using namespace asb::dualsense;

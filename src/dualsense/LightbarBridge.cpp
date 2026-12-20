@@ -130,7 +130,10 @@ void LightbarBridge::handle(const DualSenseFeedback& feedback) {
             const int dr = std::abs(static_cast<int>(r) - static_cast<int>(targetRed_));
             const int dg = std::abs(static_cast<int>(g) - static_cast<int>(targetGreen_));
             const int db = std::abs(static_cast<int>(b) - static_cast<int>(targetBlue_));
-            const int tolerance = apex6_ ? kApex6ColorTolerance : 3;
+            // Apex 5 supports exact live RGB updates, including one-unit
+            // changes and the final fade-to-black frame. Only Apex 6 needs
+            // the larger dead zone to limit profile/flash writes.
+            const int tolerance = apex6_ ? kApex6ColorTolerance : 1;
             if (dr < tolerance && dg < tolerance && db < tolerance) {
                 deduplicated_.fetch_add(1, std::memory_order_relaxed);
                 return;
