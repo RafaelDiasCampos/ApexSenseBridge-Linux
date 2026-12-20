@@ -62,7 +62,7 @@ private:
 // Preserve the original settings across a failed cleanup, so reconnect does not
 // mistake a bridge-selected profile or live RGB frame for the user's baseline.
 struct DeferredSettings {
-    bool pending = false;
+    bool pending = false, profilePending = false, apex6MotionPending = false;
     std::uint8_t model = 0, originalSlot = 0, rgbSlot = 0;
     flydigi::InputTransportStatus transport;
     std::optional<std::array<std::uint8_t, flydigi::kRgbConfigSize>> rgb;

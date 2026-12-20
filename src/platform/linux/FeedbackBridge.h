@@ -23,6 +23,7 @@ public:
     void handle(const dualsense::DualSenseFeedback& feedback);
     void updateTriggerPositions(std::uint8_t left, std::uint8_t right);
     bool diagnosticTrigger(const ForceTriggerCommand& command, std::string& error);
+    bool diagnosticApex6Trigger(TriggerSide side, std::string& error);
     bool diagnosticGrips(std::uint8_t left, std::uint8_t right, std::string& error);
     dualsense::AdaptiveTriggerBridgeStats triggerStats() const;
     dualsense::RumbleBridgeStats rumbleStats() const;

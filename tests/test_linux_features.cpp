@@ -56,6 +56,14 @@ void bad(std::initializer_list<std::string_view> args) {
 
 void optionTests() {
     assert(!options({}).verbose);
+    assert(options({}).zoneEmulation && !options({"--no-zone-emulation"}).zoneEmulation);
+    assert(options({"--lightbar-max-brightness", "40"}).lightbarBrightness == 40);
+    assert(options({"test-triggers", "--mode", "sniperrifle", "--sweep"}).sweep);
+    assert(options({"--touchpad-profile", "alan-wake-2"}).touchpadProfile ==
+           asb::dualsense::TouchpadGestureProfile::AlanWake2);
+    bad({"--lightbar-max-brightness", "101"});
+    bad({"identify", "--no-zone-emulation"});
+    bad({"bridge", "--sweep"});
     assert(!options({}).once && options({"--once"}).once);
     bad({"identify", "--once"});
     assert(options({"--verbose"}).verbose);
@@ -92,6 +100,49 @@ void optionTests() {
         if (std::string_view(mode) == "normal") assert(effect.mode == asb::TriggerMode::Normal);
         else { test.strength = 0; assert(triggerTestCommand(test, asb::TriggerSide::Right).mode == asb::TriggerMode::Normal); }
     }
+}
+
+void apex6MetadataTests() {
+    namespace apex6 = asb::flydigi::apex6;
+    auto info = apex6::Report{};
+    info[1] = apex6::kMagic0; info[2] = apex6::kMagic1;
+    info[3] = apex6::kCmdGetInfo; info[4] = 1;
+    info[6] = apex6::kDeviceType; info[7] = 1; info[12] = 6; info[30] = 0x9f;
+    const auto checksum = [](apex6::Report& r) { r[32] = apex6::checksum(std::span(r).subspan(1)); };
+    checksum(info);
+    auto identity = asb::flydigi::Apex5Identity::parseApex6Reply(info);
+    assert(identity && identity->hasBatteryLevel());
+    const auto now = asb::dualsense::TouchpadGestureMapper::Clock::time_point{} + 1s;
+    InputPipeline pipeline(*identity, options({"--gyro-strength", "200", "--gyro-yaw", "50"}));
+    asb::dualsense::DualSenseInputState physical{};
+    physical.l2 = 41; physical.r2 = 201; physical.buttons = asb::dualsense::button::kCross;
+    assert(pipeline.render(physical, now).batteryPercent == 60);
+    auto motion = apex6::Report{};
+    motion[1] = apex6::kMagic0; motion[2] = apex6::kMagic1; motion[3] = apex6::kCmdOperatorData;
+    auto setWord = [&](auto offset, std::int16_t value) {
+        const auto raw = static_cast<std::uint16_t>(value);
+        motion[offset + 1] = static_cast<std::uint8_t>(raw);
+        motion[offset + 2] = static_cast<std::uint8_t>(raw >> 8);
+    };
+    setWord(apex6::kOperatorGyroOffset, 10);
+    setWord(apex6::kOperatorGyroOffset + 2, 20);
+    setWord(apex6::kOperatorGyroOffset + 4, 30);
+    setWord(apex6::kOperatorAccelOffset, 1000);
+    checksum(motion);
+    assert(pipeline.consumeApex6Metadata(motion, now));
+    auto fused = pipeline.render(physical, now);
+    assert(fused.gyroX == 40 && fused.gyroY == -10 && fused.gyroZ == -60 && fused.accelX == 2102);
+    assert(fused.l2 == physical.l2 && fused.r2 == physical.r2 && fused.buttons == physical.buttons);
+    motion[32] ^= 1;
+    assert(!pipeline.consumeApex6Metadata(motion, now + 100ms));
+    assert(pipeline.render(physical, now + 151ms).gyroX == 0); // stale/corrupt motion cannot stick
+    info[12] = 0x18; checksum(info);
+    assert(!pipeline.consumeApex6Metadata(info, now));
+    assert(pipeline.batteryReplies()->load() == 1);
+    assert(pipeline.render(physical, now).batteryPercent == 80);
+    info[6] = 0x95; checksum(info);
+    assert(!pipeline.consumeApex6Metadata(info, now));
+    assert(pipeline.batteryReplies()->load() == 1); // reject another model
 }
 
 void inputTests() {
@@ -183,6 +234,6 @@ void statusTests() {
 }
 
 int main() {
-    optionTests(); inputTests(); profileAndBatteryTests(); statusTests();
+    optionTests(); apex6MetadataTests(); inputTests(); profileAndBatteryTests(); statusTests();
     std::cout << "Linux options, touchpad, battery, profile restoration and telemetry tests passed\n";
 }

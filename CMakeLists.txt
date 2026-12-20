@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ApexSenseBridge VERSION 1.0.2 LANGUAGES CXX)
+project(ApexSenseBridge VERSION 1.1.0 LANGUAGES CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "This repository builds the Linux bridge only.")
@@ -24,6 +24,10 @@ add_library(asb_core STATIC
     src/dualsense/LightbarBridge.cpp
     src/haptics/HapticProcessor.cpp
     src/platform/XInputMapping.cpp
+    src/flydigi/Apex4WritePacing.cpp
+    src/flydigi/Apex6BatteryRefresher.cpp
+    src/flydigi/Apex6Imu.cpp
+    src/flydigi/Apex6Lighting.cpp
     src/flydigi/Apex4Input.cpp
     src/flydigi/Apex4Protocol.cpp
     src/flydigi/Apex5Identity.cpp
@@ -88,6 +92,15 @@ if(BUILD_TESTING)
     asb_test(ApexSenseBridgeHapticProcessorTests haptic_processor tests/test_haptic_processor.cpp)
     asb_test(ApexSenseBridgeXInputMappingTests xinput_mapping tests/test_xinput_mapping.cpp)
     asb_test(ApexSenseBridgeTouchpadGestureProfileTests touchpad_gesture_profiles tests/test_touchpad_gesture_profile.cpp)
+
+    asb_test(asb_apex4_write_pacing_tests apex4_write_pacing tests/test_apex4_write_pacing.cpp)
+    asb_test(asb_apex6_dual_trigger_tests apex6_dual_trigger tests/test_apex6_dual_trigger.cpp)
+    asb_test(asb_apex6_motion_guard_tests apex6_motion_guard tests/test_apex6_motion_guard.cpp)
+    asb_test(asb_apex6_imu_tests apex6_imu tests/test_apex6_imu.cpp)
+    asb_test(asb_apex6_lighting_tests apex6_lighting tests/test_apex6_lighting.cpp)
+    asb_test(asb_apex6_profile_tests apex6_profile tests/test_apex6_profile.cpp)
+    asb_test(asb_feedback_router_tests feedback_router tests/test_feedback_router.cpp)
+    asb_test(asb_motion_tilt_tests motion_tilt tests/test_motion_tilt.cpp)
 
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME linux_steam_launcher COMMAND ${Python3_EXECUTABLE}

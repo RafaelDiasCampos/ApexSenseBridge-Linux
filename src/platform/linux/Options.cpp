@@ -1,4 +1,5 @@
 #include "platform/linux/Options.h"
+#include "dualsense/Apex6TriggerEffect.h"
 
 #include <algorithm>
 #include <charconv>
@@ -27,6 +28,7 @@ void check(bool condition, std::string_view message) {
 Options parseOptions(std::span<const std::string_view> args) {
     Options o;
     bool commandSet = false, strengthSet = false, gyroSet = false, rumbleSet = false;
+    bool zoneSet = false, brightnessSet = false;
     bool triggerSet = false, motorsSet = false, touchSet = false, targetSet = false, lightbarSet = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         auto arg = args[i];
@@ -35,6 +37,8 @@ Options parseOptions(std::span<const std::string_view> args) {
         if (arg == "--no-grab") { o.grab = false; continue; }
         if (arg == "--no-lightbar") { o.lightbar = false; o.lightbarRequested = false; lightbarSet = true; continue; }
         if (arg == "--sync-lightbar") { o.lightbar = true; o.lightbarRequested = true; lightbarSet = true; continue; }
+        if (arg == "--no-zone-emulation") { o.zoneEmulation = false; zoneSet = true; continue; }
+        if (arg == "--sweep") { o.sweep = true; continue; }
         if (arg == "--once") { o.once = true; continue; }
         if (arg == "--verbose") { o.verbose = true; continue; }
         if (arg == "--json") { o.json = true; continue; }
@@ -46,7 +50,7 @@ Options parseOptions(std::span<const std::string_view> args) {
         if (arg == "--vibration-strength") arg = "--rumble-strength";
         if (oneOf(arg, {"--device", "--strength", "--seconds", "--trace-hid", "--telemetry-json",
                         "--gyro-strength", "--gyro-yaw", "--rumble-strength", "--touchpad-profile",
-                        "--apex-profile", "--target", "--side", "--mode", "--level", "--left", "--right", "--color"})) {
+                        "--lightbar-max-brightness", "--apex-profile", "--target", "--side", "--mode", "--level", "--left", "--right", "--color"})) {
             check(++i < args.size(), "Missing value for " + std::string(arg));
             const auto value = args[i];
             if (arg == "--device") o.device = value;
@@ -57,6 +61,7 @@ Options parseOptions(std::span<const std::string_view> args) {
             else if (arg == "--gyro-strength") { o.gyroStrength = number(value, 0, 400); gyroSet = true; }
             else if (arg == "--gyro-yaw") { o.gyroYaw = number(value, 0, 400); gyroSet = true; }
             else if (arg == "--rumble-strength") { o.rumbleStrength = number(value, 0, 200); rumbleSet = true; }
+            else if (arg == "--lightbar-max-brightness") { o.lightbarBrightness = number(value, 0, 100); brightnessSet = true; }
             else if (arg == "--left") { o.leftMotor = number(value, 0, 255); motorsSet = true; }
             else if (arg == "--right") { o.rightMotor = number(value, 0, 255); motorsSet = true; }
             else if (arg == "--level") { o.level = number(value, 1, 4); triggerSet = true; }
@@ -98,13 +103,16 @@ Options parseOptions(std::span<const std::string_view> args) {
     check(!rumbleSet || oneOf(c, {"bridge", "test-rumble"}), "--rumble-strength requires bridge or test-rumble");
     check(!triggerSet || c == "test-triggers", "--side/--mode/--level require test-triggers");
     check(oneOf(o.side, {"lt", "rt", "both"}), "--side must be lt, rt or both");
-    check(oneOf(o.mode, {"resistance", "weapon", "vibration", "bow", "normal"}), "Unknown trigger test mode");
+    check(oneOf(o.mode, {"resistance", "weapon", "vibration", "bow", "normal"}) || dualsense::apex6WeaponPresetFromName(o.mode), "Unknown trigger test mode");
+    check(!o.sweep || c == "test-triggers", "--sweep requires test-triggers");
     check(!motorsSet || c == "test-rumble", "--left/--right require test-rumble");
     check(!o.color || c == "test-rgb", "--color requires test-rgb");
     check(!touchSet || c == "bridge", "Touchpad profiles require bridge");
     check(!o.apexProfile || oneOf(c, {"bridge", "test-profile-switch"}), "--apex-profile requires bridge or test-profile-switch");
     check(!targetSet || c == "test-profile-switch", "--target requires test-profile-switch");
     check(o.grab || c == "bridge", "--no-grab requires bridge");
+    check(!zoneSet || c == "bridge", "--no-zone-emulation requires bridge");
+    check(!brightnessSet || oneOf(c, {"bridge", "test-rgb"}), "--lightbar-max-brightness requires bridge or test-rgb");
     check(!lightbarSet || c == "bridge", "Lightbar options require bridge");
     check(o.traceFile.empty() || c == "bridge", "--trace-hid requires bridge");
     check(o.telemetryJson.empty() || c == "bridge", "--telemetry-json requires bridge");
@@ -134,9 +142,11 @@ void printHelp() {
         "  test-triggers       Apex 4/5 resistance or 6 Pro trigger haptics; lt/rt/both\n"
         "                      --mode resistance|weapon|vibration|bow|normal\n"
         "                      --side lt|rt|both --level 1..4 (default 1, mild)\n"
+        "                      Apex 6 Pro presets: machinegun, rifle, smg, lmg, pistol, shotgun,\n"
+        "                      sniperrifle, sword, blade, dagger, axe, club; --sweep for scripted travel\n"
         "  test-rumble         Test --left 0..255 --right 0..255 (default 80 each)\n"
-        "  test-gyro           Apex 4/5 rotation/acceleration for 5 seconds\n"
-        "  test-rgb            Apex 5: cycle RGB or test --color RRGGBB\n"
+        "  test-gyro           Apex 4/5/6 Pro rotation/acceleration for 5 seconds\n"
+        "  test-rgb            Apex 5/6 Pro: cycle RGB or test --color RRGGBB\n"
         "  test-profile-switch Temporarily select --target 1..4, then restore\n"
         "  reset               Stop triggers and rumble\n\n"
         "  --once              Exit instead of waiting/reconnecting (bridge only)\n"
@@ -146,9 +156,12 @@ void printHelp() {
         "  --rumble-strength N Grip rumble 0..200 (default 100)\n"
         "  --gyro-strength N   Rotation sensitivity 0..400 (default 100)\n"
         "  --gyro-yaw N        Additional yaw sensitivity 0..400 (default 100)\n"
-        "  --apex-profile N    Apex 5: temporary slot 1..4; restored on exit\n"
+        "  --apex-profile N    Apex 5/6 Pro: temporary slot 1..4; restored on exit\n"
         "  --touchpad-profile NAME  none, legacy-view-hold-swipe-up, spider-man-2,\n"
-        "                      miles-morales, ghost-of-tsushima, warframe, death-stranding-2\n"
+        "                      miles-morales, ghost-of-tsushima, warframe, death-stranding-2, alan-wake-2\n"
+        "  --no-zone-emulation  Disable Apex 5 per-zone and rhythmic trigger emulation\n"
+        "  --sync-lightbar     Enable RGB (Apex 6 Pro is opt-in)\n"
+        "  --lightbar-max-brightness N  Cap RGB brightness 0..100\n"
         "  --no-lightbar       Keep original lighting\n"
         "  --no-grab           Skip physical gamepad isolation\n"
         "  --trace-hid FILE    Bounded HID trace\n"
@@ -159,7 +172,7 @@ void printHelp() {
         "Aliases: bridge-triggers, test-trigger, test-input, clear,\n"
         "--trigger-strength, --vibration-strength, --view-hold-swipe-up.\n"
         "Use USB or the 2.4 GHz receiver. Keep Steam Input disabled for native feedback.\n"
-        "Apex 4: DInput; Apex 6/Pro: PC/XInput. RGB/profiles: Apex 5 only.\n"
+        "Apex 4: DInput; Apex 6/Pro: PC/XInput. RGB/profiles: Apex 5 and Apex 6 Pro.\n"
         "Bridge waits for a controller and reconnects automatically.\n"
         "Ctrl+C restores the controller. See docs/linux.md.\n";
 }

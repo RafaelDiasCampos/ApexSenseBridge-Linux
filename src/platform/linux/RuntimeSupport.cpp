@@ -32,22 +32,68 @@ std::optional<dualsense::DualSenseInputState> InputPipeline::decode(std::span<co
     return state;
 }
 
+bool InputPipeline::consumeApex6Metadata(std::span<const std::uint8_t> packet,
+        dualsense::TouchpadGestureMapper::Clock::time_point now) {
+    if (!identity_.isApex6()) return false;
+    if (const auto updated = flydigi::Apex5Identity::parseApex6Reply(packet, true);
+        updated && updated->deviceType() == identity_.deviceType() &&
+        updated->connectionTypeRaw() == identity_.connectionTypeRaw()) {
+        identity_ = *updated;
+        ++*batteryReplies_;
+        return false;
+    }
+    if (!identity_.supportsProfileSlots() || !flydigi::apex6::hasImu(identity_.features())) return false;
+    flydigi::apex6::RawMotion raw{};
+    if (flydigi::apex6::parseOperatorReport(packet, raw) != flydigi::apex6::OperatorParse::Motion) return false;
+    const auto sample = flydigi::apex6::convertMotion(raw);
+    motion_.gyroX = sample.gyroX; motion_.gyroY = sample.gyroY; motion_.gyroZ = sample.gyroZ;
+    motion_.accelX = sample.accelX; motion_.accelY = sample.accelY; motion_.accelZ = sample.accelZ;
+    applyGyroStrength(motion_, options_.gyroStrength, options_.gyroYaw);
+    lastMotion_ = now;
+    return true;
+}
+
+dualsense::DualSenseInputState InputPipeline::mergeApex6Metadata(
+        const dualsense::DualSenseInputState& physical,
+        dualsense::TouchpadGestureMapper::Clock::time_point now) const {
+    auto state = physical;
+    state.batteryPercent = identity_.batteryPercent(); state.chargeState = identity_.chargeState();
+    if (identity_.isApex6() && lastMotion_ && now - *lastMotion_ <= std::chrono::milliseconds(150)) {
+        state.gyroX = motion_.gyroX; state.gyroY = motion_.gyroY; state.gyroZ = motion_.gyroZ;
+        state.accelX = motion_.accelX; state.accelY = motion_.accelY; state.accelZ = motion_.accelZ;
+    }
+    return state;
+}
+
 dualsense::DualSenseInputState InputPipeline::render(const dualsense::DualSenseInputState& physical,
                                                     dualsense::TouchpadGestureMapper::Clock::time_point now) {
-    auto state = physical; // Never transform the previous synthetic touch sample again.
-    state.batteryPercent = identity_.batteryPercent(); state.chargeState = identity_.chargeState();
+    auto state = mergeApex6Metadata(physical, now); // Never transform a prior synthetic sample.
     gestures_.transform(state, now);
     return state;
 }
 
-BatteryRefresh::BatteryRefresh(flydigi::Apex5Device& device, std::chrono::milliseconds interval) {
-    thread_ = std::thread([this, &device, interval = std::max(interval, std::chrono::milliseconds(1))] {
+BatteryRefresh::BatteryRefresh(flydigi::Apex5Device& device, std::chrono::milliseconds interval,
+                               std::shared_ptr<std::atomic_uint64_t> replies) {
+    thread_ = std::thread([this, &device, replies = std::move(replies), interval = std::max(interval, std::chrono::milliseconds(1))] {
+        const bool apex6 = device.identity()->isApex6();
+        unsigned slowCalls = 0, misses = 0;
         std::unique_lock lock(mutex_);
         while (!cv_.wait_for(lock, interval, [this] { return stopping_; })) {
             lock.unlock();
             std::string error;
-            if (!device.requestBatteryRefresh(error)) ++failures_;
+            const auto before = replies ? replies->load() : 0;
+            const auto started = std::chrono::steady_clock::now();
+            const bool ok = apex6 ? device.requestApex6Info(error) : device.requestBatteryRefresh(error);
+            if (!ok) ++failures_;
             lock.lock();
+            if (!apex6) continue;
+            if (std::chrono::steady_clock::now() - started > std::chrono::milliseconds(5) && ++slowCalls >= 2) break;
+            if (ok && replies) {
+                if (cv_.wait_for(lock, std::chrono::milliseconds(300), [this] { return stopping_; })) break;
+                if (replies->load() != before) { misses = 0; continue; }
+                ++failures_;
+            }
+            if (++misses >= 3) break;
         }
     });
 }
@@ -124,8 +170,8 @@ std::string identityJson(const HidDeviceInfo& info, const flydigi::Apex5Identity
       << ",\"battery_available\":" << (identity.hasBatteryLevel() ? "true" : "false")
       << ",\"forceadapt\":" << (identity.supportsAdaptiveTriggers() ? "true" : "false")
       << ",\"trigger_haptics\":" << (identity.supportsRealtimeHaptics() ? "true" : "false")
-      << ",\"motion_supported\":" << (!identity.isApex6() ? "true" : "false")
-      << ",\"rgb_supported\":" << (identity.isApex5() ? "true" : "false") << '}';
+      << ",\"motion_supported\":" << (!identity.isApex6() || (identity.supportsProfileSlots() && flydigi::apex6::hasImu(identity.features())) ? "true" : "false")
+      << ",\"rgb_supported\":" << (identity.supportsProfileSlots() ? "true" : "false") << '}';
     return o.str();
 }
 

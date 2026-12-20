@@ -1,13 +1,12 @@
 # Linux feature guide
 
 See [model support](linux-models.md): Apex 4/5 use FORCEADAPT, Pro uses voice-coil
-trigger feedback, and standard Apex 6 uses kernel input/rumble. RGB, profiles
-and battery refresh in the table below apply to Apex 5.
+trigger feedback, and standard Apex 6 uses kernel input/rumble. RGB and profiles support Apex 5 and Pro; Apex 6 battery refresh is available when firmware reports a battery level.
 
 This checkout keeps the foreground Linux workflow: start the bridge, use the
 virtual DualSense, and stop it with Ctrl+C. Upstream game and onboard profiles
 are selected explicitly. Normal bridge mode still starts with touchpad profile
-`none`, your current onboard slot, 100% strengths, and RGB/rumble enabled.
+`none`, your current onboard slot, 100% strengths, and rumble enabled (RGB enabled by default only on Apex 5).
 
 Linux v10 forwards each fresh button/stick/motion sample immediately, preserves
 adjacent press/release edges, and moves diagnostic I/O to a bounded background
@@ -19,13 +18,14 @@ for details, the software-only measurement and its limits.
 | Original feature | Linux use |
 | --- | --- |
 | Adaptive trigger translation | Enabled in `bridge`; `--strength 0..100` or `--trigger-strength` |
+| Apex 5 trigger zone/rhythm emulation | On by default; `--no-zone-emulation` disables it |
 | Grip rumble amplification | Enabled; `--rumble-strength 0..200` or `--vibration-strength` |
-| RGB/lightbar synchronization | Enabled; `--no-lightbar` keeps your lighting |
+| RGB/lightbar synchronization | Apex 5 default; Pro opt-in via `--sync-lightbar`; `--lightbar-max-brightness 0..100` |
 | Native gyro and accelerometer | Enabled; `--gyro-strength 0..400` and additional `--gyro-yaw 0..400` |
 | Touchpad gesture profiles | Manual `--touchpad-profile NAME`, listed below |
 | Onboard Apex profiles 1–4 | `bridge --apex-profile N`; original slot restored on exit |
 | Temporary profile test | `test-profile-switch --target N --seconds 3` |
-| Battery reporting | Initial identity plus a background metadata request every 30 seconds |
+| Battery reporting | Initial identity plus a background metadata request every 30 seconds on Apex 5 / 15 seconds on Apex 6 |
 | Model/connection identification | `identify`, with optional `--json` |
 | Interface/access diagnostics | `diagnose`, with optional `--json` |
 | Full input diagnostics | `input-status --seconds 10`, with optional `--json` |
@@ -56,6 +56,7 @@ consumes its documented shortcuts; the default `none` keeps ordinary controls.
 | `ghost-of-tsushima` | Hold D-pad Right and flick right stick | Directional wind swipe |
 | `warframe` | Hold RB and press A/X/B/Y | Up/down/left/right ability swipe |
 | `death-stranding-2` | View/Back / LB + Menu | Right-side click or hold / left-side photo click |
+| `alan-wake-2` | Tap / hold View | Right-side click / held left-side click |
 
 Example, from this checkout:
 

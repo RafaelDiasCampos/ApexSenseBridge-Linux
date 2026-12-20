@@ -8,6 +8,9 @@ it before playing and leave it running. There is no GUI or game detection.
 
 Based on **[ReynArts/ApexSenseBridge](https://github.com/ReynArts/ApexSenseBridge)**,
 starting from upstream commit [`1adf78d`](https://github.com/ReynArts/ApexSenseBridge/commit/1adf78dacbfcc6eb6f2f41ae7cc8060962e148b6).
+The portable core is updated through upstream stable commit
+[`ccecef8`](https://github.com/ReynArts/ApexSenseBridge/commit/ccecef8b73312034e11766197ad015977347d4ec)
+(1.1.0). Windows-only tray, updater and driver changes are intentionally excluded.
 The original project supplies the controller protocols, trigger translators and
 Apex 6 Pro haptic renderer. This repository adds the Linux HID/UHID backend,
 input isolation, command-line tools and Linux integration tests. Upstream history
@@ -27,10 +30,10 @@ can affect compatibility; the table describes implemented support.
 | Buttons, sticks, independent LT/RT | Yes | Yes | Yes | Yes |
 | Game adaptive-trigger effects | FORCEADAPT resistance | FORCEADAPT resistance | No supported trigger hardware | Translated voice-coil trigger haptics |
 | Standard grip rumble | Yes | Yes | If kernel driver exposes `FF_RUMBLE` | Yes, voice-coil renderer |
-| Gyroscope and accelerometer | Experimental upstream calibration | Yes | Not decoded | Not decoded |
-| Game-controlled RGB | Not implemented | Yes | Not implemented | Not implemented |
-| Temporary onboard profile selection | Not implemented | Slots 1–4, restored on exit | Not implemented | Not implemented |
-| Battery reporting | Unavailable | Yes | Unavailable | Unavailable |
+| Gyroscope and accelerometer | Experimental upstream calibration | Yes | Not decoded | Vendor IMU when advertised |
+| Game-controlled RGB | Not implemented | Yes | Not implemented | Opt-in |
+| Temporary onboard profile selection | Not implemented | Slots 1–4, restored on exit | Not implemented | Slots 1–4, restored on exit |
+| Battery reporting | Unavailable | Yes | When firmware reports it | When firmware reports it |
 | Manual touchpad gesture profiles | Yes | Yes | Yes | Yes |
 
 Other implemented features include adjustable trigger/rumble/gyro strength,
@@ -43,7 +46,30 @@ and [latency notes](docs/linux-latency.md).
 
 RGB follows colors sent by the game to the virtual DualSense lightbar. It does
 not add effects to games that do not send lightbar commands. The bridge backs
-up the Apex 5 lighting configuration and restores it on exit.
+up the Apex 5 lighting configuration and restores it on exit. Apex 6 Pro RGB
+is explicitly enabled with `--sync-lightbar`; these are stored firmware writes,
+so the upstream 1.5-second minimum delay, color tolerance and 300-update limit
+are retained. Its backup lives under `$XDG_STATE_HOME/ApexSenseBridge/` (default
+`~/.local/state/ApexSenseBridge/`), keyed to the receiver serial/USB location.
+A subsequent RGB-enabled session can recover a backup after a crash; keep the
+same receiver connected to the same port for recovery.
+
+### Changes in 1.1.0
+
+- Revised Apex 5 per-zone and rhythmic trigger emulation (default on; disable
+  with `--no-zone-emulation`) and adaptive Apex 4 rumble write pacing.
+- Revised Apex 6 Pro trigger renderer, bursts and release muting, plus native
+  diagnostic presets and live trigger travel (`test-triggers --sweep` for
+  scripted travel).
+- Apex 6 Pro IMU, profile selection and optional RGB, with independent Linux
+  metadata and evdev input; Apex 6 battery refresh when the firmware reports it.
+- Manual `alan-wake-2` touchpad profile (View tap / hold -> right / left click).
+- `--lightbar-max-brightness 0..100` caps color brightness without raising the
+  controller's saved brightness.
+
+The new 2 kHz renderer is present in the shared core, but the Linux UHID backend
+still runs synthesized haptics at 1 kHz because it has no native audio endpoint.
+Upstream's new 2 kHz native waveform mode is not enabled in this port.
 
 ## Build and install
 
@@ -221,7 +247,7 @@ and documentation. Upstream history and attribution remain available in Git.
 Native DualSense **PCM/audio haptics are not implemented**: the virtual UHID
 controller has no USB audio endpoint. Standard motor rumble and supported
 adaptive-trigger translations do work; they are separate from audio haptics.
-Bluetooth and Switch mode are unsupported. Apex 6 motion and non-Apex-5 RGB and
+Bluetooth and Switch mode are unsupported. Standard Apex 6 motion, RGB and
 profile control are not implemented. There is no gyro-to-mouse mapper, arbitrary
 button remapper or extra physical touchpad. Apex 4/5 use raw controls, so custom
 onboard remaps, curves and extra paddles are not fully reproduced by this port.

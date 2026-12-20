@@ -20,13 +20,14 @@ public:
     InputPump(InputStream& input, InputPipeline& pipeline, UhidDevice& pad,
               const dualsense::DualSenseInputState& initial);
     InputPump(EvdevInput& input, InputPipeline& pipeline, UhidDevice& pad,
-              const dualsense::DualSenseInputState& initial);
+              const dualsense::DualSenseInputState& initial, InputStream* metadata = nullptr);
     bool step(const UhidDevice::Handler& feedback, const Observer& observer, std::string& error);
     bool physicalFailure() const noexcept { return physicalFailure_; }
     InputPumpStats stats() const noexcept { return stats_; }
 private:
     InputStream* input_ = nullptr;
     EvdevInput* evdev_ = nullptr;
+    InputStream* metadata_ = nullptr;
     InputPipeline& pipeline_;
     UhidDevice& pad_;
     dualsense::DualSenseInputState physical_;

@@ -13,8 +13,8 @@ InputPump::InputPump(InputStream& input, InputPipeline& pipeline, UhidDevice& pa
     : input_(&input), pipeline_(pipeline), pad_(pad), physical_(initial) {}
 
 InputPump::InputPump(EvdevInput& input, InputPipeline& pipeline, UhidDevice& pad,
-                     const dualsense::DualSenseInputState& initial)
-    : evdev_(&input), pipeline_(pipeline), pad_(pad), physical_(initial) {}
+                     const dualsense::DualSenseInputState& initial, InputStream* metadata)
+    : evdev_(&input), metadata_(metadata), pipeline_(pipeline), pad_(pad), physical_(initial) {}
 
 bool InputPump::step(const UhidDevice::Handler& feedback, const Observer& observer, std::string& error) {
     physicalFailure_ = false;
@@ -25,14 +25,15 @@ bool InputPump::step(const UhidDevice::Handler& feedback, const Observer& observ
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count();
     const timespec timeout{static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
     const int inputFd = input_ ? input_->nativeHandle() : evdev_->nativeHandle();
-    pollfd ready[]{{inputFd, POLLIN, 0}, {pad_.nativeHandle(), POLLIN, 0}};
-    const auto result = ::ppoll(ready, 2, &timeout, nullptr);
+    pollfd ready[]{{inputFd, POLLIN, 0}, {pad_.nativeHandle(), POLLIN, 0},
+                    {metadata_ ? metadata_->nativeHandle() : -1, POLLIN, 0}};
+    const auto result = ::ppoll(ready, 3, &timeout, nullptr);
     if (result < 0 && errno == EINTR) return true; // Return to the signal/stop check.
     if (result < 0) { error = "Cannot wait for controller input: " + std::string(std::strerror(errno)); return false; }
     for (const auto& entry : ready) {
         if (entry.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-            physicalFailure_ = entry.fd == inputFd;
-            error = entry.fd == inputFd ? "Apex input stream disconnected" : "UHID connection closed";
+            physicalFailure_ = entry.fd != pad_.nativeHandle();
+            error = physicalFailure_ ? "Apex input stream disconnected" : "UHID connection closed";
             return false;
         }
     }
@@ -57,6 +58,24 @@ bool InputPump::step(const UhidDevice::Handler& feedback, const Observer& observ
             if (state->gyroX || state->gyroY || state->gyroZ) ++stats_.motion;
             // Forward buttons first, then queue any physical bow/trigger update.
             if (observer) observer(*state);
+        }
+    }
+    if (metadata_ && (ready[2].revents & POLLIN)) {
+        bool motion = false;
+        for (unsigned i = 0; i < 32; ++i) {
+            std::size_t size = 0;
+            const auto status = metadata_->read(packet, 0ms, size, error);
+            if (status == HidReadStatus::Error) { physicalFailure_ = true; return false; }
+            if (status != HidReadStatus::Data) break;
+            if (pipeline_.consumeApex6Metadata({packet.data(), size}, Clock::now())) {
+                ++stats_.motion;
+                motion = true;
+            }
+        }
+        if (motion) {
+            lastSent_ = Clock::now();
+            if (!pad_.update(pipeline_.render(physical_, lastSent_), error)) return false;
+            ++stats_.forwarded;
         }
     }
     if ((ready[1].revents & POLLIN) && !pad_.dispatch(feedback, error, 1)) return false;

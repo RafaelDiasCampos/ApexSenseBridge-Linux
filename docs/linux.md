@@ -92,8 +92,7 @@ reduce its force with `--strength 50`.
 
 ## Gyroscope and RGB
 
-Normal `bridge` mode enables six-axis motion, standard rumble and game-controlled
-RGB by default.
+Normal `bridge` mode enables six-axis motion and rumble where supported, and Apex 5 game-controlled RGB by default. Apex 6 Pro RGB is opt-in using `--sync-lightbar`. See [model support](linux-models.md) for the different Pro lighting protocol and limitations.
 Restart an already-running bridge to use the updated executable. The usual game
 launch options and controller permission rules still apply.
 
@@ -127,7 +126,7 @@ large rotations saturate rather than wrapping. Sensitivity defaults to 100%.
 Exposing a gyroscope does not add motion aiming to a game: the game or input
 mapper must consume those sensors. This bridge does not map gyro to a mouse.
 
-RGB follows valid DualSense lightbar color commands, including black for LEDs
+On Apex 5, RGB follows valid DualSense lightbar color commands, including black for LEDs
 off. Live colors use a single displayed frame: each update transfers six USB
 reports, rather than the previous 22. Updates are coalesced, with a minimum
 20 ms between transfer starts; the receiver's actual command/ACK speed can

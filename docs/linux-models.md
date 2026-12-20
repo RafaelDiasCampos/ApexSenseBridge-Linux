@@ -10,9 +10,9 @@ Keep Steam Input disabled for native DualSense feedback.
 | Buttons, sticks and independent LT/RT | Yes, V1 vendor stream | Yes, V2 vendor stream | Yes, kernel gamepad input | Yes, kernel gamepad input |
 | DualSense trigger effects | FORCEADAPT resistance | FORCEADAPT resistance | No supported trigger hardware | Translated voice-coil trigger haptics |
 | Standard grip rumble | V1 motor commands | V2 motor commands | Kernel `FF_RUMBLE`, when exposed | Voice-coil renderer |
-| Gyro and accelerometer | Upstream V1 decoder/calibration | V2 decoder | Not decoded | Not decoded |
-| Game RGB / temporary onboard profiles | Not implemented | Yes | Not implemented | Not implemented |
-| Battery percentage | Unavailable | Yes, background refresh | Unavailable | Unavailable |
+| Gyro and accelerometer | Upstream V1 decoder/calibration | V2 decoder | Not decoded | Vendor IMU stream when advertised |
+| Game RGB / temporary onboard profiles | Not implemented | Yes | Not implemented | Yes; RGB opt-in |
+| Battery percentage | Unavailable | Yes, background refresh | When reported by firmware | When reported by firmware |
 | Manual touchpad profiles | Yes | Yes | Yes | Yes |
 | Native DualSense audio haptics | Not implemented | Not implemented | Not implemented | Not implemented |
 
@@ -57,7 +57,7 @@ automatically by this update.
 ## Model safeguards and cleanup
 
 Model identity is verified before effects are enabled. The Linux path accepts
-the standard Apex 6 identity `0x95` for input and kernel rumble only. Pro IDs
+the standard Apex 6 identity `0x95` for input, read-only battery metadata and kernel rumble only. Pro IDs
 `0x96` and `0x98` additionally need both advertised haptic capability bits.
 Unknown identities and corrupt V3 checksums are rejected. A standard model
 cannot receive Pro `0x53`/`0x57` commands even if its feature byte resembles a Pro.
@@ -104,10 +104,13 @@ No Apex 5 profile, RGB or input-routing command is sent to Apex 4 or Apex 6.
 Trigger tests work on Apex 4/5 and Pro; the standard Apex 6 returns an explanatory
 error. Standard rumble tests require the kernel's `FF_RUMBLE` capability. When
 that capability is absent, normal bridging still forwards controls and announces
-that feedback is unavailable. `test-gyro` is available on Apex 4/5. `test-rgb`,
-`--sync-lightbar`, `--apex-profile` and `test-profile-switch` are Apex 5 only;
-explicit requests on other models fail before motor/profile changes. Default
-RGB synchronization automatically skips models without a supported protocol.
+that feedback is unavailable. `test-gyro` is available on Apex 4/5 and Pro
+when its IMU is advertised. `test-rgb`, `--sync-lightbar`, `--apex-profile`
+and `test-profile-switch` support Apex 5 and Pro; RGB sync is opt-in on Pro.
+The Pro's native trigger tests follow physical trigger travel; use `--sweep`
+to simulate it. Battery/IMU vendor reports use a separate read-only hidraw
+stream while evdev continues to forward the controls. The motion routing is
+restored after normal stop; stale motion samples are not replayed.
 
 Telemetry includes `model`, `feedback_backend`, `motion_supported`,
 `rgb_supported`, `battery_available` and `haptic_frames`. Profile value zero

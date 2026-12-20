@@ -84,10 +84,17 @@ void IdlePad::run() noexcept {
 
 bool DeferredSettings::recover(flydigi::Apex5Device& device, std::string& error) {
     if (!pending) return true;
-    if (!device.identity() || !device.identity()->isApex5() || device.identity()->deviceType() != model) {
+    if (!device.identity() || device.identity()->deviceType() != model) {
         error = "Cannot restore settings to a different controller model";
         return false;
     }
+    if (device.identity()->isApex6()) {
+        if (apex6MotionPending && !device.setApex6RawDataRouting(false, error)) return false;
+        if (profilePending && !selectProfile(device, originalSlot, error)) return false;
+        pending = profilePending = apex6MotionPending = false;
+        return true;
+    }
+    if (!device.identity()->isApex5()) { error = "Unsupported recovery model"; return false; }
     if (!device.clearAll(error) || !device.stopRumble(error)) return false;
     if (rgb) {
         auto latched = *rgb;
@@ -97,7 +104,7 @@ bool DeferredSettings::recover(flydigi::Apex5Device& device, std::string& error)
     }
     if (!selectProfile(device, originalSlot, error) ||
         !device.setInputTransport(transport.controllerData, transport.rawData, error)) return false;
-    pending = false;
+    pending = profilePending = apex6MotionPending = false;
     rgb.reset();
     return true;
 }

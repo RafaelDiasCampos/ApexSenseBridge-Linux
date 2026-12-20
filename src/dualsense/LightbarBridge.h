@@ -8,10 +8,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace asb::dualsense {
 
@@ -26,6 +28,7 @@ struct LightbarBridgeOptions {
     std::chrono::milliseconds minimumInterval{80};
     // The Apex 5 can display frame 0 alone, so live colors need only 3 packets.
     bool singleFrame = false;
+    std::uint8_t maxBrightnessPercent = 100;
 };
 
 class LightbarBridge {
@@ -41,15 +44,25 @@ public:
     void restore();
     void stopWithoutRestore();
     std::optional<std::array<std::uint8_t, flydigi::kRgbConfigSize>> backup() const {
-        return hasBackup_ ? std::optional{backupConfig_} : std::nullopt;
+        return hasBackup_ && !apex6_ ? std::optional{backupConfig_} : std::nullopt;
     }
+    void suspend();
+    bool resume();
 
     [[nodiscard]] bool failed() const noexcept;
     [[nodiscard]] std::string error() const;
     [[nodiscard]] LightbarBridgeStats stats() const noexcept;
+    [[nodiscard]] std::uint8_t brightness() const noexcept;
+    [[nodiscard]] std::uint8_t storedBrightness() const noexcept;
+    [[nodiscard]] std::uint8_t maxBrightness() const noexcept;
 
 private:
     void workerLoop() noexcept;
+    bool initializeApex6(std::string& error);
+    bool writeApex6Color(std::uint8_t r, std::uint8_t g, std::uint8_t b,
+                         std::string& error);
+    void restoreApex6();
+    [[nodiscard]] std::filesystem::path apex6BackupPath() const;
     bool writeWorkingColor(std::uint8_t r, std::uint8_t g, std::uint8_t b,
                            std::string& error);
     void recordFailure(std::string error) noexcept;
@@ -57,6 +70,8 @@ private:
     flydigi::Apex5Device& device_;
     std::uint8_t slot_ = 0;
     LightbarBridgeOptions options_;
+    std::uint8_t maxBrightness_ = 100;
+    std::uint8_t storedBrightness_ = 100;
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
@@ -67,6 +82,12 @@ private:
     std::array<std::uint8_t, flydigi::kRgbConfigSize> workingConfig_{};
     bool hasBackup_ = false;
     bool restored_ = false;
+
+    bool apex6_ = false;
+    bool apex6Dirty_ = false;
+    bool apex6Vibration_ = false;
+    std::vector<std::uint8_t> apex6Backup_;
+    std::filesystem::path apex6BackupFile_;
 
     bool hasTarget_ = false;
     std::uint8_t targetRed_ = 0;

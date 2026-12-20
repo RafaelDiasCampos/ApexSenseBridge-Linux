@@ -8,10 +8,11 @@ using namespace std::chrono_literals;
 FeedbackBridge::FeedbackBridge(flydigi::Apex5Device& device, const Options& options) : device_(device), options_(options) {
     if (!device.identity()) throw std::runtime_error("Controller feedback requires verified identity");
     if (device.identity()->supportsAdaptiveTriggers()) {
-        triggers_ = std::make_unique<dualsense::AdaptiveTriggerBridge>(device, options.strength);
+        triggers_ = std::make_unique<dualsense::AdaptiveTriggerBridge>(device, options.strength, options.zoneEmulation);
+        triggers_->setZoneUnits(dualsense::productionZoneUnits());
         rumble_ = std::make_unique<dualsense::RumbleBridge>(device, haptics::HapticConfig{}, options.rumbleStrength);
     } else if (device.identity()->supportsRealtimeHaptics()) {
-        apex6_ = std::make_unique<dualsense::Apex6HapticBridge>(device, haptics::HapticConfig{}, true, options.strength, options.rumbleStrength);
+        apex6_ = std::make_unique<dualsense::Apex6HapticBridge>(device, haptics::HapticConfig{}, options.command != "test-triggers", options.strength, options.rumbleStrength);
     }
 }
 FeedbackBridge::~FeedbackBridge() { std::string ignored; (void)stop(ignored); }
@@ -25,6 +26,7 @@ bool FeedbackBridge::stop(std::string& error) {
     stopped_ = true;
     if (apex6_) return apex6_->stop(error);
     if (evdev_) return evdev_->stop(error);
+    if (triggers_) triggers_->quiesce();
     device_.stopAsyncWrites();
     std::string triggerError, rumbleError;
     const bool triggerOk = !triggers_ || device_.clearAll(triggerError);
@@ -55,6 +57,25 @@ bool FeedbackBridge::diagnosticTrigger(const ForceTriggerCommand& command, std::
     if (apex6_) { apex6_->setDiagnosticTrigger(command); apex6_->updateTriggerPositions(255, 255); return true; }
     if (triggers_) return device_.setTriggerRaw(dualsense::scaleTriggerStrength(command, options_.strength), error);
     error = "This model has no supported adaptive/trigger-haptic hardware"; return false;
+}
+bool FeedbackBridge::diagnosticApex6Trigger(TriggerSide side, std::string& error) {
+    if (!apex6_) { error = "This test requires a verified Apex 6 Pro"; return false; }
+    if (const auto preset = dualsense::apex6WeaponPresetFromName(options_.mode)) {
+        apex6_->setDiagnosticEffect(side, dualsense::makeApex6WeaponPreset(*preset, options_.level));
+        return true;
+    }
+    using dualsense::Apex6TestEffect;
+    auto effect = Apex6TestEffect::Off;
+    if (options_.mode == "resistance") effect = Apex6TestEffect::Resistance;
+    else if (options_.mode == "weapon") effect = Apex6TestEffect::Weapon;
+    else if (options_.mode == "vibration") effect = Apex6TestEffect::Vibration;
+    else if (options_.mode == "bow") effect = Apex6TestEffect::Bow;
+    dualsense::DualSenseFeedback feedback{};
+    auto bytes = dualsense::makeApex6TestTriggerEffect(effect, options_.level);
+    if (side == TriggerSide::Left) { feedback.enableBits1 = 0x08; feedback.leftTriggerEffect = bytes; }
+    else { feedback.enableBits1 = 0x04; feedback.rightTriggerEffect = bytes; }
+    apex6_->handle(feedback);
+    return true;
 }
 bool FeedbackBridge::diagnosticGrips(std::uint8_t left, std::uint8_t right, std::string& error) {
     if (apex6_) { apex6_->setDiagnosticGrips(left, right); return true; }

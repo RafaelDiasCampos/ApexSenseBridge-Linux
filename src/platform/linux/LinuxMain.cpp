@@ -1,4 +1,5 @@
 #include "core/ApexProfileRestoreGuard.h"
+#include "core/ApexMotionDiagnosticGuard.h"
 #include "dualsense/AdaptiveTriggerBridge.h"
 #include "dualsense/LightbarBridge.h"
 #include "dualsense/RumbleBridge.h"
@@ -91,39 +92,62 @@ class SessionRestore {
 public:
     SessionRestore(asb::flydigi::Apex5Device& device, std::uint8_t slot,
                    asb::flydigi::InputTransportStatus transport, linux_backend::SessionStatus* status,
-                   linux_backend::DeferredSettings* settings)
-        : device_(device), profile_(device, slot), transport_(transport), status_(status), originalSlot_(slot), settings_(settings) {
-        if (!device.identity()->isApex5()) { profile_.dismiss(); settings_ = nullptr; }
+                   linux_backend::DeferredSettings* settings, bool manageProfile)
+        : device_(device), profile_(device, slot), transport_(transport), motion_(device),
+          status_(status), originalSlot_(slot), settings_(settings), manageProfile_(manageProfile) {
+        if (!manageProfile_) profile_.dismiss();
         if (settings_) {
-            settings_->pending = true; settings_->model = device.identity()->deviceType();
+            settings_->pending = settings_->profilePending = manageProfile_;
+            settings_->apex6MotionPending = false; settings_->model = device.identity()->deviceType();
             settings_->originalSlot = slot; settings_->transport = transport;
             settings_->rgb.reset();
         }
     }
     ~SessionRestore() { (void)restore(); }
-    void enableLightbar(std::uint8_t slot) {
+    bool enableLightbar(std::uint8_t slot, unsigned maxBrightness, bool required) {
         lightbar_ = std::make_unique<asb::dualsense::LightbarBridge>(device_, slot,
-            asb::dualsense::LightbarBridgeOptions{20ms, true});
-        controllerRequire(!lightbar_->failed(), "Could not initialize RGB: " + lightbar_->error());
-        if (settings_) { settings_->rgbSlot = slot; settings_->rgb = lightbar_->backup(); }
+            asb::dualsense::LightbarBridgeOptions{20ms, true, static_cast<std::uint8_t>(maxBrightness)});
+        if (lightbar_->failed()) {
+            const auto error = "Could not initialize RGB: " + lightbar_->error();
+            if (required || device_.identity()->isApex5()) controllerRequire(false, error);
+            std::cerr << error << "; continuing without RGB sync.\n";
+            lightbar_.reset();
+            return false;
+        }
+        if (settings_) {
+            settings_->rgbSlot = slot; settings_->rgb = lightbar_->backup();
+            if (device_.identity()->isApex6()) settings_->pending = true;
+        }
+        return true;
     }
     asb::dualsense::LightbarBridge* lightbar() const { return lightbar_.get(); }
     linux_backend::FeedbackBridge& enableFeedback(const Options& options) {
         feedback_ = std::make_unique<linux_backend::FeedbackBridge>(device_, options);
         return *feedback_;
     }
-    void enableBatteryRefresh() { battery_ = std::make_unique<linux_backend::BatteryRefresh>(device_); }
+    bool enableMotion(std::string& error) {
+        const bool ok = motion_.enable(error);
+        if (settings_ && motion_.needsApex6Restore()) {
+            settings_->pending = settings_->apex6MotionPending = true;
+        }
+        return ok;
+    }
+    void enableBatteryRefresh(const linux_backend::InputPipeline& pipeline) {
+        battery_ = std::make_unique<linux_backend::BatteryRefresh>(device_,
+            device_.identity()->isApex6() ? 15s : 30s, pipeline.batteryReplies());
+    }
     std::uint64_t batteryFailures() const { return battery_ ? battery_->failures() : 0; }
     void disconnected() noexcept {
         if (done_) return;
         done_ = true; succeeded_ = false;
         profile_.dismiss();
+        motion_.dismissApex6();
         try {
             if (battery_) battery_->stop();
-            device_.stopAsyncWrites();
             if (lightbar_) lightbar_->stopWithoutRestore();
             std::string ignored;
             if (feedback_) (void)feedback_->stop(ignored);
+            else device_.stopAsyncWrites();
         } catch (...) { /* Original settings remain in the deferred checkpoint. */ }
         if (status_) status_->cleanupOk = false;
     }
@@ -132,7 +156,6 @@ public:
         done_ = true;
         try {
             if (battery_) battery_->stop();
-            device_.stopAsyncWrites();
             std::string error;
             const auto attempt = [&](bool ok, const char* description) {
                 if (!ok) {
@@ -152,11 +175,14 @@ public:
                 error = lightbar_->error();
                 attempt(!lightbar_->failed(), "Could not complete RGB synchronization/restore lighting");
             }
-            if (device_.identity()->isApex5()) {
+            attempt(motion_.restore(error), "Could not restore motion routing");
+            if (manageProfile_) {
                 const bool profileOk = profile_.restore(error);
                 attempt(profileOk, "Could not restore onboard profile");
                 if (profileOk && status_) status_->activeProfile = originalSlot_ + 1;
                 profile_.dismiss(); // Avoid a later profile application undoing transport restoration.
+            }
+            if (device_.identity()->isApex5()) {
                 // Profile effects/routing may be applied about one second after ACK.
                 std::this_thread::sleep_for(1100ms);
                 attempt(device_.setInputTransport(transport_.controllerData, transport_.rawData, error),
@@ -168,7 +194,7 @@ public:
             std::cerr << "Controller cleanup failed; reconnect the controller.\n";
             if (status_) status_->error += "Controller cleanup failed; reconnect the controller.\n";
         }
-        if (settings_ && succeeded_) { settings_->pending = false; settings_->rgb.reset(); }
+        if (settings_ && succeeded_) { settings_->pending = settings_->profilePending = settings_->apex6MotionPending = false; settings_->rgb.reset(); }
         if (status_) status_->cleanupOk = succeeded_;
         return succeeded_;
     }
@@ -176,12 +202,14 @@ private:
     asb::flydigi::Apex5Device& device_;
     asb::ApexProfileRestoreGuard profile_;
     asb::flydigi::InputTransportStatus transport_;
+    asb::ApexMotionDiagnosticGuard motion_;
     std::unique_ptr<asb::dualsense::LightbarBridge> lightbar_;
     std::unique_ptr<linux_backend::BatteryRefresh> battery_;
     std::unique_ptr<linux_backend::FeedbackBridge> feedback_;
     linux_backend::SessionStatus* status_;
     std::uint8_t originalSlot_;
     linux_backend::DeferredSettings* settings_;
+    bool manageProfile_ = false;
     bool done_ = false, succeeded_ = true;
 };
 
@@ -270,6 +298,9 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
     const bool apex5 = device->identity()->isApex5();
     const bool apex6 = device->identity()->isApex6();
     const bool realtime = device->identity()->supportsRealtimeHaptics();
+    const bool pro = apex6 && device->identity()->supportsProfileSlots();
+    const bool motionCapable = pro && asb::flydigi::apex6::hasImu(device->identity()->features());
+    const bool manageProfile = apex5 || (pro && (options.apexProfile || options.command == "test-profile-switch"));
     if (!options.json && (options.command != "bridge" || options.verbose)) std::cout << device->identity()->describe() << " via " << device->identity()->connectionName() << std::endl;
     telemetry.status.device = std::filesystem::path(device->info().path).string();
     telemetry.status.connection = device->identity()->connectionName();
@@ -278,8 +309,8 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
     telemetry.status.model = device->identity()->describe();
     telemetry.status.feedbackBackend = realtime ? "apex6-vcm" : apex6 ? "kernel-ff-rumble" : "forceadapt";
     telemetry.status.batteryAvailable = device->identity()->hasBatteryLevel();
-    telemetry.status.motionSupported = !apex6;
-    telemetry.status.rgbSupported = apex5;
+    telemetry.status.motionSupported = !apex6 || motionCapable;
+    telemetry.status.rgbSupported = apex5 || pro;
     if (options.command == "identify") {
         if (options.json) std::cout << linux_backend::identityJson(device->info(), *device->identity()) << '\n';
         else if (device->identity()->hasBatteryLevel()) std::cout << "Battery: " << unsigned(device->identity()->batteryPercent()) << "%"
@@ -288,10 +319,10 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         return 0;
     }
     if (context.ended()) { telemetry.status.cleanupOk = !context.settings.pending; return 0; }
-    require(apex5 || (!options.apexProfile && options.command != "test-profile-switch"), "Onboard profile selection is supported on Apex 5 only");
-    require(apex5 || options.command != "test-rgb", "RGB synchronization is supported on Apex 5 only");
-    require(apex5 || !options.lightbarRequested, "RGB synchronization is supported on Apex 5 only");
-    require(!apex6 || options.command != "test-gyro", "Apex 6 motion decoding is unavailable; use input-status for controls");
+    require(apex5 || pro || (!options.apexProfile && options.command != "test-profile-switch"), "Onboard profile selection is supported on Apex 5 and Apex 6 Pro only");
+    require(apex5 || pro || options.command != "test-rgb", "RGB synchronization is supported on Apex 5 and Apex 6 Pro only");
+    require(apex5 || pro || !options.lightbarRequested, "RGB synchronization is supported on Apex 5 and Apex 6 Pro only");
+    require(!apex6 || motionCapable || options.command != "test-gyro", "This Apex 6 does not advertise supported motion input");
     require(!apex6 || realtime || options.command != "test-triggers", "Standard Apex 6 has no supported adaptive-trigger hardware; Pro trigger haptics require a verified Pro identity");
     if (options.command == "reset") {
         if (realtime) require(device->disableApex6Haptics(error), error);
@@ -303,19 +334,23 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         return 0;
     }
     linux_backend::EvdevInput mappedInput;
-    if (apex6) controllerRequire(mappedInput.open(device->info(), options.command == "bridge" && options.grab, error), error);
+    const bool needsMappedInput = options.command == "bridge" || options.command == "input-status" ||
+        options.command == "test-gyro" || (options.command == "test-triggers" && !options.sweep) ||
+        (options.command == "test-rumble" && !realtime);
+    if (apex6 && needsMappedInput)
+        controllerRequire(mappedInput.open(device->info(), options.command == "bridge" && options.grab, error), error);
     asb::flydigi::ProfileStatus profile{};
     asb::flydigi::InputTransportStatus transport{};
-    if (apex5) {
+    if (manageProfile) {
         controllerRequire(device->readProfileStatus(profile, error), error);
         require(!profile.switchBank, "Switch profile bank is unsupported; select PC/XInput or DInput mode.");
-        controllerRequire(device->readInputTransportStatus(transport, error), error);
+        if (apex5) controllerRequire(device->readInputTransportStatus(transport, error), error);
     }
     SessionRestore restore(*device, profile.slot, transport, &telemetry.status,
-                           options.command == "bridge" ? &context.settings : nullptr);
+                           options.command == "bridge" ? &context.settings : nullptr, manageProfile);
     try {
-        telemetry.status.originalProfile = apex5 ? profile.slot + 1 : 0;
-        telemetry.status.activeProfile = apex5 ? profile.slot + 1 : 0;
+        telemetry.status.originalProfile = manageProfile ? profile.slot + 1 : 0;
+        telemetry.status.activeProfile = manageProfile ? profile.slot + 1 : 0;
         auto activeSlot = options.apexProfile.value_or(profile.slot);
         if (options.command == "test-profile-switch" && !options.apexProfile) activeSlot = (profile.slot + 1) % 4;
         if (activeSlot != profile.slot) {
@@ -353,23 +388,50 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
             return restore.restore() ? 0 : 1;
         }
         if (options.command == "test-triggers") {
+            require(realtime || (!options.sweep && !asb::dualsense::apex6WeaponPresetFromName(options.mode)),
+                    "Weapon presets and --sweep require a verified Apex 6 Pro");
             auto testOptions = options;
             testOptions.strength = 100; // The selected feedback backend applies gain once.
             for (const auto side : {asb::TriggerSide::Left, asb::TriggerSide::Right}) {
                 if ((options.side == "lt" && side == asb::TriggerSide::Right) ||
                     (options.side == "rt" && side == asb::TriggerSide::Left)) continue;
-                require(feedbackBridge.diagnosticTrigger(linux_backend::triggerTestCommand(testOptions, side), error), error);
+                if (realtime) require(feedbackBridge.diagnosticApex6Trigger(side, error), error);
+                else require(feedbackBridge.diagnosticTrigger(linux_backend::triggerTestCommand(testOptions, side), error), error);
             }
             if (realtime) require(feedbackBridge.start(error), error);
             std::cout << options.mode << " on " << options.side << ", level " << options.level << " for " << options.seconds << " seconds. Ctrl+C stops early.\n" << std::flush;
-            const auto deadline = Clock::now() + std::chrono::seconds(options.seconds);
-            while (!stopping && Clock::now() < deadline && !feedbackBridge.failed()) std::this_thread::sleep_for(20ms);
+            const auto began = Clock::now();
+            const auto deadline = began + std::chrono::seconds(options.seconds);
+            if (realtime) std::cout << (options.sweep ? "Scripted trigger sweep.\n" : "Press and release the selected trigger during the test.\n") << std::flush;
+            while (!stopping && Clock::now() < deadline && !feedbackBridge.failed()) {
+                if (!realtime) { std::this_thread::sleep_for(20ms); continue; }
+                if (options.sweep) {
+                    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count();
+                    const auto position = asb::dualsense::apex6TestSweepPosition(elapsed);
+                    feedbackBridge.updateTriggerPositions(options.side == "rt" ? 0 : position,
+                                                          options.side == "lt" ? 0 : position);
+                    std::this_thread::sleep_for(10ms);
+                } else {
+                    auto physical = mappedInput.snapshot();
+                    feedbackBridge.updateTriggerPositions(physical.l2, physical.r2);
+                    pollfd ready{mappedInput.nativeHandle(), POLLIN, 0};
+                    const auto result = mappedInput.buffered() ? 1 : ::poll(&ready, 1, 10);
+                    require(result >= 0 || errno == EINTR, "Cannot wait for trigger travel");
+                    if (result > 0) {
+                        std::optional<asb::dualsense::DualSenseInputState> sample;
+                        require(mappedInput.read(sample, error) != asb::platform::HidReadStatus::Error, error);
+                        if (sample) feedbackBridge.updateTriggerPositions(sample->l2, sample->r2);
+                    }
+                }
+            }
             if (feedbackBridge.failed()) controllerRequire(false, feedbackBridge.error());
+            if (realtime) std::cout << "Haptic frames: " << feedbackBridge.hapticFrames() << '\n';
             return restore.restore() ? 0 : 1;
         }
 
-        if (apex5 && ((options.command == "bridge" && options.lightbar) || options.command == "test-rgb"))
-            restore.enableLightbar(activeSlot);
+        if ((apex5 || pro) && ((options.command == "bridge" &&
+            (apex5 ? options.lightbar : options.lightbarRequested)) || options.command == "test-rgb"))
+            restore.enableLightbar(activeSlot, options.lightbarBrightness, options.command == "test-rgb");
         auto* lightbar = restore.lightbar();
         if (options.command == "test-rgb") {
             std::vector<std::array<std::uint8_t, 3>> colors{{255, 0, 0}, {0, 255, 0}, {0, 0, 255}};
@@ -397,7 +459,18 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         linux_backend::InputStream inputStream;
         linux_backend::InputPipeline pipeline(*device->identity(), options);
         std::optional<asb::dualsense::DualSenseInputState> input;
-        if (apex6) input = mappedInput.snapshot();
+        if (apex6) {
+            input = mappedInput.snapshot();
+            controllerRequire(inputStream.open(device->info(), error), error);
+            if (motionCapable) {
+                std::string motionError;
+                if (!restore.enableMotion(motionError)) {
+                    telemetry.status.motionSupported = false;
+                    require(options.command != "test-gyro", motionError);
+                    std::cerr << "Motion unavailable: " << motionError << '\n';
+                }
+            }
+        }
         else {
             controllerRequire(inputStream.open(device->info(), error), error);
             if (apex5) controllerRequire(device->setInputTransport(true, true, error), error);
@@ -411,7 +484,7 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         }
         if (context.ended()) return restore.restore() ? 0 : 1;
         controllerRequire(input.has_value(), "Apex raw input did not start. For Apex 4 use DInput; wake/reconnect the controller and close other controller tools.");
-        if (apex5) restore.enableBatteryRefresh();
+        if (apex5 || apex6) restore.enableBatteryRefresh(pipeline);
 
         if (options.command == "test-gyro" || options.command == "input-status") {
             if (!options.json) std::cout << "Move the controls and rotate/tilt the controller. Gyro sensitivity: " << options.gyroStrength << "%.\n";
@@ -426,6 +499,20 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
                     require(result >= 0 || errno == EINTR, "Cannot wait for gamepad input");
                     if (result > 0) require(mappedInput.read(state, error) != asb::platform::HidReadStatus::Error, error);
                 } else state = readState(inputStream, pipeline, 20ms);
+                if (apex6) {
+                    std::array<std::uint8_t, 4096> packet{};
+                    for (unsigned i = 0; i < 32; ++i) {
+                        std::size_t size = 0;
+                        const auto result = inputStream.read(packet, 0ms, size, error);
+                        require(result != asb::platform::HidReadStatus::Error, error);
+                        if (result != asb::platform::HidReadStatus::Data) break;
+                        if (pipeline.consumeApex6Metadata({packet.data(), size}, Clock::now())) {
+                            ++reports;
+                            const auto fused = pipeline.mergeApex6Metadata(state.value_or(*input), Clock::now());
+                            if (fused.gyroX || fused.gyroY || fused.gyroZ) ++rotationReports;
+                        }
+                    }
+                }
                 if (state) {
                     input = state;
                     lastInput = Clock::now();
@@ -434,13 +521,14 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
                 }
                 require(apex6 || Clock::now() - lastInput < 1500ms, "Apex motion input stopped");
                 if (Clock::now() - lastPrint >= 200ms) {
-                    if (options.json) std::cout << linux_backend::inputJson(*input) << '\n' << std::flush;
+                    auto displayed = pipeline.mergeApex6Metadata(*input, Clock::now());
+                    if (options.json) std::cout << linux_backend::inputJson(displayed) << '\n' << std::flush;
                     else {
                         if (options.command == "input-status") std::cout << "Buttons: " << input->buttons << " dpad: " << unsigned(input->dpad)
                             << " sticks: " << unsigned(input->lx) << ',' << unsigned(input->ly) << ',' << unsigned(input->rx) << ',' << unsigned(input->ry)
-                            << " LT/RT: " << unsigned(input->l2) << '/' << unsigned(input->r2) << " battery: " << unsigned(input->batteryPercent) << "%  ";
-                        std::cout << "Gyro: " << input->gyroX << ',' << input->gyroY << ',' << input->gyroZ
-                                  << "  Accel: " << input->accelX << ',' << input->accelY << ',' << input->accelZ << '\n' << std::flush;
+                            << " LT/RT: " << unsigned(input->l2) << '/' << unsigned(input->r2) << " battery: " << unsigned(displayed.batteryPercent) << "%  ";
+                        std::cout << "Gyro: " << displayed.gyroX << ',' << displayed.gyroY << ',' << displayed.gyroZ
+                                  << "  Accel: " << displayed.accelX << ',' << displayed.accelY << ',' << displayed.accelZ << '\n' << std::flush;
                     }
                     lastPrint = Clock::now();
                 }
@@ -482,13 +570,13 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
             std::cout << "Gyro sensitivity: " << options.gyroStrength << "%; RGB synchronization: "
                       << (lightbar ? "enabled" : "disabled") << "; rumble strength: " << options.rumbleStrength << "%\n" << std::flush;
             std::cout << "Touchpad profile: " << asb::dualsense::touchpadGestureProfileName(options.touchpadProfile)
-                      << "; onboard profile: " << (apex5 ? std::to_string(activeSlot + 1) : "unmodified") << '\n' << std::flush;
-            std::cout << "Feedback: " << telemetry.status.feedbackBackend << "; motion: " << (apex6 ? "unavailable" : "enabled") << "; RGB: " << (apex5 ? "available" : "unavailable on this model") << "\n" << std::flush;
+                      << "; onboard profile: " << (manageProfile ? std::to_string(activeSlot + 1) : "unmodified") << '\n' << std::flush;
+            std::cout << "Feedback: " << telemetry.status.feedbackBackend << "; motion: " << (telemetry.status.motionSupported ? "enabled" : "unavailable") << "; RGB: " << (telemetry.status.rgbSupported ? "available" : "unavailable on this model") << "\n" << std::flush;
         }
         if (traceFile.is_open()) std::cout << "HID trace: " << options.traceFile << '\n' << std::flush;
         auto lastStatus = Clock::now();
         auto pumpStorage = apex6
-            ? std::make_unique<linux_backend::InputPump>(mappedInput, pipeline, virtualPad, *input)
+            ? std::make_unique<linux_backend::InputPump>(mappedInput, pipeline, virtualPad, *input, &inputStream)
             : std::make_unique<linux_backend::InputPump>(inputStream, pipeline, virtualPad, *input);
         auto& pump = *pumpStorage;
         const auto deadline = context.deadline;
@@ -502,6 +590,7 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
             const auto inputStats = pump.stats();
             s.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - traceStart).count();
             s.touchpadProfile = asb::dualsense::touchpadGestureProfileName(options.touchpadProfile);
+            s.batteryAvailable = pipeline.identity().hasBatteryLevel();
             s.battery = pipeline.identity().batteryPercent(); s.chargeState = pipeline.identity().chargeState();
             s.inputs = inputStats.reports; s.outputs = virtualPad.outputs(); s.translations = triggersStats.translated;
             s.unsupported = triggersStats.unsupported; s.motion = inputStats.motion;
@@ -521,6 +610,7 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         ++telemetry.status.connections;
         sampleStatus();
         diagnostics.submitRequired([snapshot = telemetry] { snapshot.write(); });
+        bool rgbFailureReported = false;
         while (!stopping && Clock::now() < deadline) {
             if (!pump.step(feedback, observeInput, error)) {
                 if (pump.physicalFailure()) throw linux_backend::ControllerUnavailable(error);
@@ -529,7 +619,15 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
             // Avoid taking error-string mutexes on every healthy input sample.
             if (feedbackBridge.failed()) controllerRequire(false, feedbackBridge.error());
             controllerRequire(!device->takeAsyncWriteError(error), error);
-            if (lightbar && lightbar->failed()) controllerRequire(false, lightbar->error());
+            if (lightbar && lightbar->failed()) {
+                if (!apex6) controllerRequire(false, lightbar->error());
+                else if (!rgbFailureReported) {
+                    // Pro RGB is a stored write. A protocol failure must not
+                    // repeatedly restart/retry the bridge just for lighting.
+                    rgbFailureReported = true;
+                    std::cerr << "RGB synchronization stopped: " << lightbar->error() << '\n';
+                }
+            }
             if (diagnostics.failed()) require(false, diagnostics.error());
             const auto now = Clock::now();
             if ((options.verbose || !options.telemetryJson.empty() || traceFile.is_open()) && now - lastStatus >= 5s) {
@@ -644,7 +742,7 @@ int run(const Options& options) {
     try {
         const int result = runSession(options, telemetry);
         telemetry.status.phase = result == 0 ? "stopped" : "error";
-        if (result == 0 && telemetry.status.originalProfile == 0) telemetry.status.cleanupOk = true;
+        if (result == 0 && options.command != "bridge" && telemetry.status.originalProfile == 0) telemetry.status.cleanupOk = true;
         telemetry.write();
         return result;
     } catch (const std::exception& error) {

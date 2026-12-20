@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <iosfwd>
+#include <memory>
 #include <thread>
 
 namespace asb::platform::linux_backend {
@@ -16,6 +17,12 @@ public:
     InputPipeline(const flydigi::Apex5Identity& identity, const Options& options)
         : identity_(identity), options_(options), gestures_(options.touchpadProfile) {}
     std::optional<dualsense::DualSenseInputState> decode(std::span<const std::uint8_t> packet);
+    // Apex 6 controls arrive via evdev; vendor IMU/identity reports arrive independently.
+    bool consumeApex6Metadata(std::span<const std::uint8_t> packet,
+                              dualsense::TouchpadGestureMapper::Clock::time_point now);
+    dualsense::DualSenseInputState mergeApex6Metadata(const dualsense::DualSenseInputState& physical,
+                              dualsense::TouchpadGestureMapper::Clock::time_point now) const;
+    std::shared_ptr<std::atomic_uint64_t> batteryReplies() const { return batteryReplies_; }
     dualsense::DualSenseInputState render(const dualsense::DualSenseInputState& physical,
                                          dualsense::TouchpadGestureMapper::Clock::time_point now);
     const flydigi::Apex5Identity& identity() const { return identity_; }
@@ -23,6 +30,10 @@ public:
 private:
     flydigi::Apex5Identity identity_;
     Options options_;
+    dualsense::DualSenseInputState motion_{};
+    std::optional<dualsense::TouchpadGestureMapper::Clock::time_point> lastMotion_;
+    std::shared_ptr<std::atomic_uint64_t> batteryReplies_ = std::make_shared<std::atomic_uint64_t>(0);
+
     dualsense::TouchpadGestureMapper gestures_;
 };
 
@@ -30,7 +41,8 @@ private:
 class BatteryRefresh {
 public:
     explicit BatteryRefresh(flydigi::Apex5Device& device,
-                            std::chrono::milliseconds interval = std::chrono::seconds(30));
+                            std::chrono::milliseconds interval = std::chrono::seconds(30),
+                            std::shared_ptr<std::atomic_uint64_t> replies = {});
     ~BatteryRefresh();
     void stop();
     std::uint64_t failures() const { return failures_.load(); }
