@@ -112,6 +112,7 @@ void printPeriodicStatus(std::ostream& out, const SessionStatus& s, bool verbose
         << s.rgbUpdates << '/' << s.rgbWrites << '/' << s.rgbErrors
         << "; rumble updates/writes: " << s.rumbleUpdates << '/' << s.rumbleWrites
         << "; battery: " << (s.batteryAvailable ? std::to_string(s.battery) + "%" : "unavailable")
+        << "; virtual backend: " << s.virtualBackend << "; audio frames/drops: " << s.audioFrames << '/' << s.feedbackDrops
         << "; forwarded: " << s.inputForwarded << "; diagnostic drops: " << s.diagnosticDrops
         << '\n' << std::flush;
 }
@@ -138,6 +139,8 @@ std::string statusJson(const SessionStatus& s) {
       << ",\"motion_supported\":" << (s.motionSupported ? "true" : "false")
       << ",\"rgb_supported\":" << (s.rgbSupported ? "true" : "false")
       << ",\"connections\":" << s.connections
+      << ",\"virtual_backend\":" << quote(s.virtualBackend)
+      << ",\"audio_frames\":" << s.audioFrames << ",\"feedback_drops\":" << s.feedbackDrops
       << ",\"haptic_frames\":" << s.hapticFrames << '}';
     return o.str();
 }

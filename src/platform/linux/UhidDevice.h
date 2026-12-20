@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform/linux/DualSenseReports.h"
+#include "platform/linux/VirtualPad.h"
 
 #include <functional>
 #include <string>
@@ -10,24 +11,23 @@
 namespace asb::platform::linux_backend {
 
 // One event loop owns the fd and the feedback callback (no worker races).
-class UhidDevice {
+class UhidDevice final : public VirtualPad {
 public:
-    using Handler = std::function<void(const dualsense::DualSenseFeedback&)>;
-    using TraceHandler = std::function<void(std::string_view)>;
     UhidDevice() = default;
     // Takes ownership; also allows socketpair-based tests of the UHID wire API.
     explicit UhidDevice(int fd) : fd_(fd) {}
-    ~UhidDevice();
+    ~UhidDevice() override;
     UhidDevice(const UhidDevice&) = delete;
     UhidDevice& operator=(const UhidDevice&) = delete;
     bool create(const std::array<std::uint8_t, 6>& address, std::string& error);
-    bool dispatch(const Handler& handler, std::string& error, unsigned budget = 64);
-    bool update(const dualsense::DualSenseInputState& state, std::string& error);
-    void close() noexcept;
-    bool started() const noexcept { return started_; }
-    std::uint64_t outputs() const noexcept { return outputs_; }
-    int nativeHandle() const noexcept { return fd_; }
-    void setTraceHandler(TraceHandler handler) { trace_ = std::move(handler); }
+    bool dispatch(const Handler& handler, std::string& error, unsigned budget = 64) override;
+    bool update(const dualsense::DualSenseInputState& state, std::string& error) override;
+    void close() noexcept override;
+    bool started() const noexcept override { return started_; }
+    std::uint64_t outputs() const noexcept override { return outputs_; }
+    int nativeHandle() const noexcept override { return fd_; }
+    std::string_view name() const noexcept override { return "uhid"; }
+    void setTraceHandler(TraceHandler handler) override { trace_ = std::move(handler); }
 private:
     bool send(const uhid_event& event, std::string& error);
     bool sendBytes(const void* data, std::size_t size, std::string& error);

@@ -14,7 +14,7 @@ Keep Steam Input disabled for native DualSense feedback.
 | Game RGB / temporary onboard profiles | Not implemented | Yes | Not implemented | Yes; RGB opt-in |
 | Battery percentage | Unavailable | Yes, background refresh | When reported by firmware | When reported by firmware |
 | Manual touchpad profiles | Yes | Yes | Yes | Yes |
-| Native DualSense audio haptics | Not implemented | Not implemented | Not implemented | Not implemented |
+| Native game audio haptics (USB/IP only) | Motor approximation | Motor approximation | Motor approximation with `FF_RUMBLE` | 1 kHz PCM, opt-in experimental 2 kHz |
 
 These are implemented capabilities, not a claim that the additional models
 have passed physical Linux acceptance testing. Apex 5 is the model previously
@@ -24,8 +24,11 @@ integration tests and still need USB/receiver/game validation.
 The [original project](https://github.com/ReynArts/ApexSenseBridge#supported-controllers)
 supplies the V1 FORCEADAPT and V3 Pro haptic renderers. The Pro's voice-coil
 trigger sensations use a different renderer from Apex 4/5 resistance effects.
-The Linux UHID device still has no USB audio endpoint, so this port does not
-receive the game's native PCM audio-haptic stream, including on Pro hardware.
+The default auto backend tries VIIPER USB/IP, which exposes the original
+DualSense USB audio interfaces. UHID fallback remains HID-only. USB/IP enumeration and direct audio-to-rumble
+playback have been verified on Apex 5 via its 2.4 GHz receiver. Individual
+physical motor isolation, native game/Proton compatibility and other models
+still require hardware testing.
 
 ## Connections and permissions
 

@@ -72,7 +72,7 @@ void IdlePad::run() noexcept {
             const int result = ::poll(&ready, 1, 8);
             if (result < 0 && errno == EINTR) continue;
             if (result < 0 || (ready.revents & (POLLERR | POLLHUP | POLLNVAL)))
-                throw std::runtime_error("UHID connection closed while waiting for the controller");
+                throw std::runtime_error("Virtual DualSense connection closed while waiting for the controller");
             if ((ready.revents & POLLIN) && !pad_.dispatch(remember, error)) throw std::runtime_error(error);
             if (!pad_.started()) throw std::runtime_error("Virtual DualSense stopped unexpectedly");
         }

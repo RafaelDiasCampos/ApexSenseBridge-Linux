@@ -12,7 +12,7 @@ The portable core is updated through upstream stable commit
 [`ccecef8`](https://github.com/ReynArts/ApexSenseBridge/commit/ccecef8b73312034e11766197ad015977347d4ec)
 (1.1.0). Windows-only tray, updater and driver changes are intentionally excluded.
 The original project supplies the controller protocols, trigger translators and
-Apex 6 Pro haptic renderer. This repository adds the Linux HID/UHID backend,
+Apex 6 Pro haptic renderer. This repository adds Linux VIIPER/USB-IP and HID/UHID backends,
 input isolation, command-line tools and Linux integration tests. Upstream history
 and source notices are retained. The exact baseline commit is linked in the
 [protocol documentation](docs/wiki/Controller-Protocol.md).
@@ -67,21 +67,25 @@ same receiver connected to the same port for recovery.
 - `--lightbar-max-brightness 0..100` caps color brightness without raising the
   controller's saved brightness.
 
-The new 2 kHz renderer is present in the shared core, but the Linux UHID backend
-still runs synthesized haptics at 1 kHz because it has no native audio endpoint.
-Upstream's new 2 kHz native waveform mode is not enabled in this port.
+The VIIPER backend exposes the complete USB DualSense, including 48 kHz
+four-channel audio. Its ASB14 extensions provide audio envelope feedback for
+Apex 4/5 and standard Apex 6, and native waveform feedback for Apex 6 Pro.
+1 kHz PCM is the default; `--pcm-rate 2000` opts into experimental 2 kHz
+rendering. UHID is still available for conventional HID feedback.
 
 ## Build and install
 
 Requirements: Linux with `hidraw`, `uhid`, `evdev` and `hid-playstation`, a C++20
 compiler, CMake 3.20+, Make or Ninja, and Python 3 for the test suite and Steam
-launcher. The native bridge needs only the C/C++ system runtime.
+launcher. An offline UHID-only build needs only the C/C++ system runtime.
+The optional VIIPER build additionally requires Git, Go 1.26.2 or later,
+a C compiler (cgo), and access to Go module dependencies.
 
 ```sh
 git clone https://github.com/RafaelDiasCampos/ApexSenseBridge-Linux.git
 cd ApexSenseBridge-Linux
-make
-make test
+make VIIPER=ON
+make test VIIPER=ON
 sudo make install
 sudo make install-udev
 ```
@@ -98,7 +102,14 @@ can keep using `cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release`,
 `cmake --build build-linux --parallel` and `cmake --install build-linux --prefix PATH`.
 `BUILD_DIR`, `BUILD_TYPE`, `JOBS`, `PREFIX` and staging `DESTDIR` are configurable
 in the Makefile. Use `-DBUILD_TESTING=OFF` with CMake to build only the native
-bridge without the Python test dependency.
+bridge without the Python test dependency. Use `make VIIPER=OFF` for an
+offline UHID-only build, or configure CMake with `-DASB_BUILD_VIIPER=ON`
+for the full backend. For a cached/pinned VIIPER checkout use
+`VIIPER_SOURCE_DIR=/path/to/VIIPER` (Make) or
+`-DASB_VIIPER_SOURCE_DIR=/path/to/VIIPER` (CMake). The build always uses
+VIIPER commit `6b71b148a2243fab77ee1a46f4e22e00bd7d5a04` and the upstream
+ASB14 patch, plus Linux-only attachment and connection cleanup patches. The shared library
+is loaded dynamically, so a missing library does not break a UHID build.
 
 The [build action](https://github.com/RafaelDiasCampos/ApexSenseBridge-Linux/actions/workflows/linux.yml)
 compiles and tests Debug and Release builds on Ubuntu 24.04. Its downloadable
@@ -137,6 +148,73 @@ making every input device world-writable. Headless sessions need their own
 ACL/group configuration. `install-udev` also loads the required modules at
 future boots through `/etc/modules-load.d/apexsensebridge.conf`. It does not reload rules or reconnect
 devices automatically.
+
+## Audio haptics and backend selection
+
+By default (`--backend auto`), the bridge tries VIIPER first. It verifies that
+Linux enumerates both the matching HID controller and an ALSA USB audio card.
+If the library is absent, attachment is denied, or either interface fails
+to enumerate, it reports the reason and uses UHID instead. The choice remains
+fixed through physical Flydigi reconnects; if the virtual USB device disappears
+during a game, the bridge stops instead of silently replacing the game's device.
+
+On Arch Linux, install the optional runtime utilities and load the modules:
+
+```sh
+sudo pacman -S usbip sudo
+sudo modprobe vhci-hcd
+sudo modprobe snd-usb-audio
+sudo modprobe hid-playstation
+ApexSenseBridge diagnose
+```
+
+USB/IP attachment needs permission to attach a device to the kernel's virtual
+USB host. The bridge tries normal `usbip` first, then noninteractive
+`sudo -n` for the fixed system `usbip` executable, limited by the invocation
+to IPv4 loopback. It does not prompt for a password or run the bridge as root.
+For a manual session, authorize sudo in the same terminal before running:
+
+```sh
+sudo -v
+ApexSenseBridge --backend usbip --verbose
+```
+
+If your sudo policy uses terminal-specific credentials, Steam may not inherit
+the authorization. For unattended Steam launches an administrator may explicitly
+allow loopback-only USB/IP attachment using `visudo`. For example, on Arch
+with sudo 1.9.10+ (replace `USERNAME` with the intended account):
+
+```sudoers
+USERNAME ALL=(root) NOPASSWD: /usr/bin/usbip ^--tcp-port [0-9]{1,5} attach -r 127[.]0[.]0[.]1 -b [0-9]+-[0-9]+$
+```
+
+This is **optional** and grants that user the ability to attach arbitrary
+locally served USB/IP devices, not just ApexSenseBridge. Do not grant broad
+passwordless sudo, make the vhci sysfs node world-writable, or run the whole
+bridge as root. The package never installs a sudoers rule.
+
+```sh
+ApexSenseBridge --backend auto          # default: VIIPER, else UHID
+ApexSenseBridge --backend usbip         # strict USB audio; fail if unavailable
+ApexSenseBridge --backend uhid          # existing HID-only implementation
+ApexSenseBridge --backend usbip --pcm-rate 2000  # experimental Apex 6 Pro
+```
+
+Audio haptics must be supplied by the game. Channels 1/2 are speaker/headphone
+audio and channels 3/4 are left/right haptics. Keep your usual speakers/headset
+as the default sound output; do not redirect the game's entire soundtrack to
+the controller. VIIPER has no physical speaker playback path in this bridge.
+For troubleshooting, check that `aplay -l` and PipeWire show the controller,
+and that `--verbose` or `--telemetry-json status.json` reports increasing
+`audio_frames` in a game with native DualSense audio haptics. Steam Input should
+be disabled. Some Wine/Proton versions and games may not select the audio
+endpoint. On an Apex 5 over its 2.4 GHz receiver, the USB/IP controller,
+input/trigger/RGB feedback, four-channel ALSA card and direct rear-channel
+audio-to-rumble playback have been tested successfully. Physical motor
+separation was not established: native kernel and vendor rumble tests felt
+the same. Native game/Proton audio compatibility, other controller models
+and latency still need real-hardware validation. Automated tests simulate
+the patched C ABI and Linux device enumeration.
 
 ## Play
 
@@ -229,6 +307,23 @@ ApexSenseBridge test-gyro
 ApexSenseBridge test-rgb --color 00AAFF
 ```
 
+For Apex 5 motor isolation diagnostics, stop the bridge and compare the
+vendor HID output with the native PC/XInput gamepad's kernel FF_RUMBLE:
+
+```sh
+ApexSenseBridge test-rumble --left 100 --right 0 --seconds 3 --verbose
+ApexSenseBridge test-rumble --left 0 --right 100 --seconds 3 --verbose
+ApexSenseBridge test-rumble --native-rumble --left 100 --right 0 --seconds 3
+ApexSenseBridge test-rumble --native-rumble --left 0 --right 100 --seconds 3
+```
+
+The native diagnostic requires a writable FF_RUMBLE gamepad matched to the
+verified Apex 5 USB parent; it does not change profiles or start the bridge.
+These tests distinguish the vendor-command path from the kernel gamepad path,
+but neither successful writes nor simulated tests establish which physical
+motors actually vibrate. If the native behavior is different, report which
+channel and connection mode were used before changing the production mapping.
+
 Consult [Linux setup and troubleshooting](docs/linux.md) if permissions, Proton
 or duplicate device enumeration cause trouble. While the bridge is running,
 test the **virtual DualSense** in Steam's input tester. The physical Flydigi may
@@ -244,9 +339,11 @@ installer/driver management.
 The checkout contains only the Linux runtime, tests, diagnostics, setup files
 and documentation. Upstream history and attribution remain available in Git.
 
-Native DualSense **PCM/audio haptics are not implemented**: the virtual UHID
-controller has no USB audio endpoint. Standard motor rumble and supported
-adaptive-trigger translations do work; they are separate from audio haptics.
+Native DualSense PCM/audio haptics require the VIIPER/USB-IP backend.
+UHID has no USB audio endpoint. Apex 4/5 and standard Apex 6 (when
+`FF_RUMBLE` is exposed) approximate audio with their existing motors; only
+Apex 6 Pro's compatible voice-coil hardware reproduces waveforms.
+Standard motor rumble and supported adaptive-trigger effects work independently.
 Bluetooth and Switch mode are unsupported. Standard Apex 6 motion, RGB and
 profile control are not implemented. There is no gyro-to-mouse mapper, arbitrary
 button remapper or extra physical touchpad. Apex 4/5 use raw controls, so custom

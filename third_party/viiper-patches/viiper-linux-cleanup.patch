@@ -1,0 +1,142 @@
+--- a/internal/server/usb/server.go
++++ b/internal/server/usb/server.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"bufio"
+ 	"bytes"
++	"context"
+ 	"encoding/binary"
+ 	"errors"
+ 	"fmt"
+@@ -214,23 +215,27 @@
+ )
+ 
+ type Server struct {
+-	config    *ServerConfig
+-	logger    *slog.Logger
+-	rawLogger log.RawLogger
+-	busses    map[uint32]*virtualbus.VirtualBus
+-	busesMu   sync.Mutex
+-	ready     chan struct{}
+-	readyOnce sync.Once
+-	ln        net.Listener
++	config        *ServerConfig
++	logger        *slog.Logger
++	rawLogger     log.RawLogger
++	busses        map[uint32]*virtualbus.VirtualBus
++	busesMu       sync.Mutex
++	ready         chan struct{}
++	readyOnce     sync.Once
++	ln            net.Listener
++	connectionsMu sync.Mutex
++	connections   map[net.Conn]struct{}
++	closing       bool
+ }
+ 
+ func New(config ServerConfig, logger *slog.Logger, rawLogger log.RawLogger) *Server {
+ 	return &Server{
+-		config:    &config,
+-		logger:    logger,
+-		rawLogger: rawLogger,
+-		busses:    make(map[uint32]*virtualbus.VirtualBus),
+-		ready:     make(chan struct{}),
++		config:      &config,
++		logger:      logger,
++		rawLogger:   rawLogger,
++		busses:      make(map[uint32]*virtualbus.VirtualBus),
++		ready:       make(chan struct{}),
++		connections: make(map[net.Conn]struct{}),
+ 	}
+ }
+ 
+@@ -392,8 +397,22 @@
+ 				s.logger.Warn("failed to set TCP_NODELAY", "error", err)
+ 			}
+ 		}
++		s.connectionsMu.Lock()
++		if s.closing {
++			s.connectionsMu.Unlock()
++			_ = c.Close()
++			continue
++		}
++		s.connections[c] = struct{}{}
++		s.connectionsMu.Unlock()
+ 		s.logger.Info("Client connected", "remote", c.RemoteAddr())
+ 		go func() {
++			defer func() {
++				s.connectionsMu.Lock()
++				delete(s.connections, c)
++				s.connectionsMu.Unlock()
++				_ = c.Close()
++			}()
+ 			if err := s.handleConn(c); err != nil {
+ 				if isClientDisconnect(err) {
+ 					s.logger.Info("Client disconnected", "error", err)
+@@ -414,8 +433,14 @@
+ // to its listen address and is ready to accept connections.
+ func (s *Server) Ready() <-chan struct{} { return s.ready }
+ 
+-// Close stops the USB server by closing its listener.
++// Close stops the listener and all imported USB/IP connections, including idle URBs.
+ func (s *Server) Close() error {
++	s.connectionsMu.Lock()
++	s.closing = true
++	for conn := range s.connections {
++		_ = conn.Close()
++	}
++	s.connectionsMu.Unlock()
+ 	if s.ln != nil {
+ 		return s.ln.Close()
+ 	}
+@@ -694,7 +719,11 @@
+ 	}
+ 
+ 	var owningBus *virtualbus.VirtualBus
+-	for _, b := range s.busses {
++	for _, id := range s.ListBuses() {
++		b := s.GetBus(id)
++		if b == nil {
++			continue
++		}
+ 		devices := b.Devices()
+ 		for _, d := range devices {
+ 			if d == dev {
+@@ -714,6 +743,10 @@
+ 	if ctx == nil {
+ 		return fmt.Errorf("no device context available from bus")
+ 	}
++	// Cancellation must wake a blocking USB/IP read immediately. Otherwise
++	// an idle audio/HID device can remain imported when ASB falls back to UHID.
++	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
++	defer stopClose()
+ 
+ 	for {
+ 		select {
+--- /dev/null
++++ b/internal/server/usb/asb_linux_cleanup_test.go
+@@ -0,0 +1,25 @@
++package usb
++
++import (
++	"errors"
++	"io"
++	"log/slog"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestASBCloseIdleConnections(t *testing.T) {
++	server := New(ServerConfig{}, slog.New(slog.DiscardHandler), nil)
++	client, peer := net.Pipe()
++	defer peer.Close()
++	server.connections[client] = struct{}{}
++	if err := server.Close(); err != nil {
++		t.Fatal(err)
++	}
++	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
++	var data [1]byte
++	if _, err := peer.Read(data[:]); !errors.Is(err, io.EOF) {
++		t.Fatalf("expected closed idle USB/IP connection, got %v", err)
++	}
++}

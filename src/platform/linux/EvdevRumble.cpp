@@ -24,7 +24,30 @@ EvdevRumble::~EvdevRumble() {
     if (fd_ >= 0) ::close(fd_);
 }
 void EvdevRumble::handle(const dualsense::DualSenseFeedback& feedback) {
-    if (feedback.requestsRumbleUpdate()) set(feedback.rumbleLeft, feedback.rumbleRight);
+    if (feedback.kind == dualsense::FeedbackKind::AudioHaptics) {
+        audio_ = processor_.process(feedback);
+        lastAudio_ = Clock::now();
+        submitMixed(false);
+    } else if (feedback.requestsRumbleUpdate()) {
+        standard_ = {feedback.rumbleLeft, feedback.rumbleRight};
+        submitMixed(true);
+    }
+}
+void EvdevRumble::poll() {
+    if (Clock::now() - lastAudio_ >= 100ms && audio_ != haptics::MotorLevels{}) {
+        audio_ = {};
+        submitMixed(true);
+    } else submitMixed(false);
+}
+void EvdevRumble::submitMixed(bool force) {
+    haptics::MotorLevels mixed{std::max(standard_.lowFrequency, audio_.lowFrequency),
+                              std::max(standard_.highFrequency, audio_.highFrequency)};
+    if (mixed == lastMixed_) return;
+    const auto now = Clock::now();
+    if (!force && now - lastMixedAt_ < 16ms) return;
+    lastMixed_ = mixed;
+    lastMixedAt_ = now;
+    set(mixed.lowFrequency, mixed.highFrequency);
 }
 void EvdevRumble::set(std::uint8_t left, std::uint8_t right) {
     const auto scale = [this](unsigned value) { return static_cast<std::uint16_t>(std::min(255U, value * strength_ / 100) * 257); };

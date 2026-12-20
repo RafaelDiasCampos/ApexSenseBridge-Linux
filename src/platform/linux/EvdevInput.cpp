@@ -65,7 +65,7 @@ bool EvdevInput::open(const HidDeviceInfo& device, bool grab, std::string& error
     if (std::any_of(candidates.begin(), candidates.end(), [](const auto& c) { return !c.hid; }))
         std::erase_if(candidates, [](const auto& c) { return c.hid; });
     if (candidates.size() != 1) {
-        error = candidates.empty() ? "No Apex 6 gamepad with independent LT/RT found. Use PC/XInput mode and check event-node permissions."
+        error = candidates.empty() ? "No matching physical gamepad with independent LT/RT found. Use PC/XInput mode and check event-node permissions."
                                    : "More than one gamepad collection belongs to this controller; cannot choose safely.";
         return false;
     }

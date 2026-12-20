@@ -47,9 +47,15 @@ jobs:
             echo '::error::This tag already exists. Choose a new tag; existing releases are never overwritten.'
             exit 1
           fi
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.5'
+          cache: false
       - name: Configure Release
-        run: cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+        run: cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DASB_BUILD_VIIPER=ON
       - name: Build
+        env:
+          ASB_VIIPER_TEST: "1"
         run: cmake --build build-linux --parallel 2
       - name: Test without hardware
         run: ctest --test-dir build-linux --output-on-failure --parallel 2

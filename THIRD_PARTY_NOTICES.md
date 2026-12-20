@@ -14,8 +14,16 @@ v0.7.0 backend previously distributed by the original project:
 The adapted UHID implementation and combined Linux executable are provided
 under GPL-3.0; existing MIT source files retain their licenses. The Linux
 source package includes the complete source used to build its executable.
-No VIIPER server, USBip, HidHide, Windows installer or Playnite component is
-included or required by this Linux repository.
+## Optional VIIPER USB/IP backend
+
+The Linux VIIPER integration uses upstream VIIPER commit
+`6b71b148a2243fab77ee1a46f4e22e00bd7d5a04` and the ASB14 patch from
+ReynArts/ApexSenseBridge stable commit
+`ccecef8b73312034e11766197ad015977347d4ec`, included in
+`third_party/viiper-patches/` together with Linux attachment and connection cleanup patches.
+The library is optional when running UHID. The build script and pinned upstream
+source archive accompany distributed VIIPER binaries. HidHide, the Windows
+installer and Playnite remain excluded.
 
 ## OpenFlydigi
 
@@ -57,8 +65,8 @@ SOFTWARE.
 
 The shared DualSense feedback/input types originate in upstream code adapted
 from the SteamlessController DualSense fork. The Linux bridge uses native UHID
-reports; the Windows sidecar lifecycle and VIIPER transport serializers have
-been removed. Attribution and the applicable MIT notice are retained here:
+reports or the integrated VIIPER C ABI; the portable VIIPER serializers have
+been restored from upstream, without the Windows sidecar lifecycle. Attribution and the applicable MIT notice are retained here:
 
 - Project: https://github.com/david419kr/steamless-controller-XB-PS-NS
 - Reference commit: `e19e874e00938eff2ee28d1a928dc2ab58bf9b75`

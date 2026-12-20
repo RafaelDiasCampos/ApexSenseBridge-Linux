@@ -144,6 +144,20 @@ int main() {
         assert(rumble[index] == 0);
     }
 
+    // The Apex 5 single-channel diagnostic must explicitly zero the other
+    // motor and every reserved byte; this is not a physical-motor test.
+    const auto lowOnly = buildRumble(100, 0);
+    const auto highOnly = buildRumble(0, 100);
+    const auto stopped = buildRumble(0, 0);
+    assert(lowOnly[5] == 100 && lowOnly[6] == 0);
+    assert(highOnly[5] == 0 && highOnly[6] == 100);
+    for (std::size_t index = 0; index < lowOnly.size(); ++index) {
+        if (index != 5 && index != 6) {
+            assert(lowOnly[index] == stopped[index]);
+            assert(highOnly[index] == stopped[index]);
+        }
+    }
+
     const auto profileStatusRequest = buildProfileStatusRequest();
     assert(profileStatusRequest[0] == 0x03);
     assert(profileStatusRequest[1] == 0x5A);

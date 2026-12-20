@@ -16,6 +16,9 @@ def run(*args):
 
 
 for args in [
+    ("bridge", "--backend", "wrong"),
+    ("bridge", "--pcm-rate", "1500"),
+    ("identify", "--backend", "usbip"),
     ("bridge", "--gyro-strength", "401"),
     ("bridge", "--gyro-strength", "-1"),
     ("bridge", "--gyro-yaw", "-1"),
@@ -41,6 +44,7 @@ for args in [
 assert "Linux v10" in run("--version").stdout
 assert "--touchpad-profile" in run("--help").stdout
 assert "--verbose" in run("--help").stdout
+assert "--backend" in run("--help").stdout and "--pcm-rate" in run("--help").stdout
 read_fd, write_fd = os.pipe()
 os.close(read_fd)
 try:

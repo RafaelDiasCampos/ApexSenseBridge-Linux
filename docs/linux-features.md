@@ -105,7 +105,9 @@ updates run in the background and are best effort under diagnostic overload;
 startup and final/error snapshots are written synchronously. It includes
 phase, connection count, error, cleanup result, battery, profile selection, input/feedback counts,
 USB writes/coalescing/retries, touchpad activity and battery-request failures.
-`input_forwarded` counts fresh samples sent immediately to UHID;
+`virtual_backend` reports `usbip`, `uhid`, or `none`. `audio_frames` counts
+received VIIPER audio feedback frames; `feedback_drops` tracks malformed or
+overflowed callback frames. `input_forwarded` counts fresh virtual input samples;
 `input_heartbeats` counts repeats during quiet periods. `diagnostic_drops` counts
 records skipped when the logging/status queue is busy or full; input and game
 feedback are not dropped by this queue.
@@ -125,8 +127,9 @@ SIGKILL/power loss prevents physical restoration; reconnect or use `reset`.
 
 There is no GUI, game detection, Playnite integration, Windows driver installer
 or automatic game selection. Model-specific limitations are listed in [model support](linux-models.md).
-UHID supplies no USB audio endpoint, so native DualSense audio haptics are
-not implemented; standard grip rumble is supported. A motion sensor does not
+VIIPER USB/IP exposes native DualSense audio haptics; UHID does not. See the
+[README audio setup](../README.md#audio-haptics-and-backend-selection).
+Standard grip rumble is available on both backends. A motion sensor does not
 add gyro aiming to games that do not consume it, and touchpad profile names
 do not certify each game's Proton compatibility.
 

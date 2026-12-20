@@ -43,7 +43,7 @@ private:
 // pump has sole ownership again after stop() joins this thread.
 class IdlePad {
 public:
-    IdlePad(UhidDevice& pad, FeedbackState& feedback) : pad_(pad), feedback_(feedback) {}
+    IdlePad(VirtualPad& pad, FeedbackState& feedback) : pad_(pad), feedback_(feedback) {}
     ~IdlePad() { stop(); }
     void start();
     void stop();
@@ -51,7 +51,7 @@ public:
     std::string error() const;
 private:
     void run() noexcept;
-    UhidDevice& pad_;
+    VirtualPad& pad_;
     FeedbackState& feedback_;
     std::atomic_bool stopping_{false}, failed_{false};
     std::thread worker_;

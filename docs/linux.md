@@ -114,7 +114,8 @@ Use `--seconds 2` for a shorter test. Normal game rumble uses the DualSense's
 compatible-vibration output commands, with independent left/heavy and
 right/light motor levels. `bridge --rumble-strength 50` reduces rumble to 50%;
 `0` disables it, and values up to 200 are supported. This is standard motor
-rumble; the Linux virtual controller has no USB audio-haptics endpoint.
+rumble; native audio haptics require the VIIPER USB/IP backend (see the
+[README audio setup](../README.md#audio-haptics-and-backend-selection)).
 
 Motion passes through the native DualSense sensor reports and Linux sensor
 device, including signed axes, acceleration calibration and the sensor clock.
@@ -275,7 +276,7 @@ input failure it sends neutral virtual input, answers UHID requests while waitin
 and retries the same verified USB controller. Replugging can change hidraw
 numbers; serial/USB location matching follows it. Without a unique serial, use
 the same USB port. Switching connection transport or controller model may require
-a restart. The same UHID device survives each reconnect, preserving game handles.
+a restart. The same virtual device survives each physical reconnect, preserving game handles.
 Game trigger/lightbar state is cached; transient rumble is not replayed. The
 active input pump still forwards fresh samples immediately without a scan timer.
 Use `--once` for fail-fast diagnostics; other test/identify commands remain
@@ -291,9 +292,9 @@ one-shot. A timed bridge includes waiting time in its limit.
 - Six-axis gyro/accelerometer passthrough and game lightbar RGB synchronization
   are included. RGB writes use the active profile slot and do not save to flash.
 - Standard grip rumble is included, with explicit stop/reset handling.
-- No audio haptics, GUI, auto-start or
-  automatic game detection. The virtual controller has no USB audio interface;
-  games that require a composite USB/audio device may reject it.
+- No GUI or automatic game detection. For native audio haptics, use VIIPER
+  USB/IP; UHID has no audio interface and may be rejected by games that require
+  a composite USB device.
 - A virtual DualSense does not add adaptive-trigger support to games that do not
   send those effects. Anti-cheat or sandbox restrictions may also prevent use.
 - Start with the direct trigger test before testing game compatibility. Passing
@@ -305,7 +306,8 @@ The Linux CMake path builds `src/platform/linux/LinuxMain.cpp` instead of the
 Windows command suite. It retains the existing `Apex5Device` identity guard,
 input decoder and `AdaptiveTriggerBridge`. HID report sizes come from the
 device's actual report descriptor; transport uses hidraw reads/writes and ioctls.
-The virtual USB DualSense uses [Linux UHID](https://docs.kernel.org/hid/uhid.html).
+The virtual USB DualSense prefers the patched VIIPER USB/IP backend when
+available; [Linux UHID](https://docs.kernel.org/hid/uhid.html) is the fallback.
 The descriptor and firmware report are reused from the existing VIIPER patch.
 Feature/input layouts follow the
 [Linux PlayStation HID driver](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-playstation.c).

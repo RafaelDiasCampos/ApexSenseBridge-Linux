@@ -1,0 +1,138 @@
+--- a/internal/server/usb/server.go
++++ b/internal/server/usb/server.go
+@@ -842,6 +842,17 @@
+ 
+ 		respData, respIsoPackets := s.processSubmit(dev, ep, dir, setup, outPayload, isoPackets)
+ 
++		// RET_SUBMIT never carries a transfer buffer for OUT URBs, even
++		// if a device-specific control handler returned response bytes (for
++		// example, an unsupported USB audio SET_RES). Sending those bytes
++		// desynchronizes the Linux VHCI stream: the next header begins
++		// with the leftover payload instead of its command code.
++		if dir == usbip.DirOut {
++			respData = nil
++		} else if !isIsoTransfer && uint32(len(respData)) > xferLen {
++			// An IN response must fit the host's requested transfer buffer.
++			respData = respData[:xferLen]
++		}
+ 		actualLen := uint32(len(respData))
+ 		if dir == usbip.DirOut {
+ 			actualLen = uint32(len(outPayload))
+--- /dev/null
++++ b/internal/server/usb/asb_linux_framing_test.go
+@@ -0,0 +1,115 @@
++package usb
++
++import (
++	"bytes"
++	"encoding/binary"
++	"io"
++	"log/slog"
++	"net"
++	"testing"
++	"time"
++
++	usbdesc "github.com/Alia5/VIIPER/usb"
++	"github.com/Alia5/VIIPER/usbip"
++	"github.com/Alia5/VIIPER/virtualbus"
++)
++
++// Exercise Linux-like consecutive URBs on the actual USB/IP stream, without
++// a privileged VHCI device or a listening network socket.
++type asbFramingDevice struct{}
++
++func (*asbFramingDevice) GetDescriptor() *usbdesc.Descriptor    { return &usbdesc.Descriptor{} }
++func (*asbFramingDevice) GetDeviceSpecificArgs() map[string]any { return nil }
++func (*asbFramingDevice) HandleTransfer(ep, dir uint32, out []byte) []byte {
++	return make([]byte, 64)
++}
++func (*asbFramingDevice) HandleControl(bm, req uint8, value, index, length uint16, data []byte) ([]byte, bool) {
++	// Match the emulated DualSense's generic class-control response: an
++	// unsupported SET_RES currently returns a zero-filled response.
++	return make([]byte, length), true
++}
++
++func TestASBUSBIPReplyFraming(t *testing.T) {
++	dev := &asbFramingDevice{}
++	bus := virtualbus.New(42)
++	defer bus.Close()
++	if _, err := bus.Add(dev); err != nil {
++		t.Fatal(err)
++	}
++	s := New(ServerConfig{WriteBatchFlushInterval: time.Millisecond}, slog.New(slog.DiscardHandler), nil)
++	if err := s.AddBus(bus); err != nil {
++		t.Fatal(err)
++	}
++	client, peer := net.Pipe()
++	done := make(chan error, 1)
++	go func() {
++		defer peer.Close()
++		done <- s.handleUrbStream(peer, dev)
++	}()
++	defer func() {
++		_ = client.Close()
++		select {
++		case <-done:
++		case <-time.After(time.Second):
++			t.Error("USB/IP server did not exit")
++		}
++	}()
++	_ = client.SetDeadline(time.Now().Add(2 * time.Second))
++
++	// Linux audio mixer may issue SET_RES (class-specific OUT) while probing
++	// volume controls. Even if the emulated device produces response bytes,
++	// a USB/IP OUT completion must not include any data after the header.
++	// The following GET_CUR must start at the exact next header boundary.
++	requests := []struct {
++		dir, ep, length uint32
++		setup           [8]byte
++		payload         []byte
++		actual          uint32
++	}{
++		{usbip.DirOut, 0, 2, [8]byte{0x21, 0x04, 0x00, 0x02, 0x00, 0x02, 0x02, 0x00}, []byte{0x00, 0x01}, 2},
++		{usbip.DirIn, 0, 2, [8]byte{0xA1, 0x81, 0x00, 0x02, 0x00, 0x02, 0x02, 0x00}, nil, 2},
++		// HID interrupt IN devices must not send more data than the URB
++		// requested; a short host buffer must not corrupt the next reply.
++		{usbip.DirIn, 4, 8, [8]byte{}, nil, 8},
++		{usbip.DirIn, 0, 2, [8]byte{0x80, 0x00, 0, 0, 0, 0, 2, 0}, nil, 2},
++	}
++	var stream bytes.Buffer
++	for i, request := range requests {
++		cmd := usbip.CmdSubmit{
++			Basic:             usbip.HeaderBasic{Command: usbip.CmdSubmitCode, Seqnum: uint32(i + 1), Devid: 0x002a0001, Dir: request.dir, Ep: request.ep},
++			TransferBufferLen: request.length,
++			NumberOfPackets:   nonIsoPacketCount,
++			Setup:             request.setup,
++		}
++		if err := cmd.Write(&stream); err != nil {
++			t.Fatal(err)
++		}
++		stream.Write(request.payload)
++	}
++	// Linux submits multiple URBs without waiting for each response.
++	sent := make(chan error, 1)
++	go func() {
++		_, err := client.Write(stream.Bytes())
++		sent <- err
++	}()
++	for i, request := range requests {
++		var hdr [retSubmitHeaderSize]byte
++		if _, err := io.ReadFull(client, hdr[:]); err != nil {
++			t.Fatalf("read response %d: %v", i+1, err)
++		}
++		if cmd, seq := binary.BigEndian.Uint32(hdr[:4]), binary.BigEndian.Uint32(hdr[4:8]); cmd != usbip.RetSubmitCode || seq != uint32(i+1) {
++			t.Fatalf("reply %d lost USB/IP framing: command=%#x seq=%d", i+1, cmd, seq)
++		}
++		if n := binary.BigEndian.Uint32(hdr[24:28]); n != request.actual {
++			t.Fatalf("reply %d actual_length=%d, want %d", i+1, n, request.actual)
++		}
++		if request.dir == usbip.DirIn {
++			if _, err := io.ReadFull(client, make([]byte, request.actual)); err != nil {
++				t.Fatalf("read IN data %d: %v", i+1, err)
++			}
++		}
++	}
++	if err := <-sent; err != nil {
++		t.Fatal(err)
++	}
++}

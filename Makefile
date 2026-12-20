@@ -3,13 +3,15 @@ DESTDIR ?=
 BUILD_DIR ?= build-linux
 BUILD_TYPE ?= Release
 CMAKE ?= cmake
+VIIPER ?= OFF
+VIIPER_SOURCE_DIR ?=
 JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 
 .PHONY: all build test install install-udev clean
 all: build
 
 build:
-	$(CMAKE) -S . -B "$(BUILD_DIR)" -DCMAKE_BUILD_TYPE="$(BUILD_TYPE)"
+	$(CMAKE) -S . -B "$(BUILD_DIR)" -DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" -DASB_BUILD_VIIPER="$(VIIPER)" -DASB_VIIPER_SOURCE_DIR="$(VIIPER_SOURCE_DIR)"
 	$(CMAKE) --build "$(BUILD_DIR)" --parallel "$(JOBS)"
 
 test: build

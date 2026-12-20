@@ -3,8 +3,11 @@
 #include "dualsense/AdaptiveTriggerBridge.h"
 #include "dualsense/LightbarBridge.h"
 #include "dualsense/RumbleBridge.h"
+#include "dualsense/EffectStrength.h"
 #include "flydigi/Apex5Device.h"
 #include "flydigi/Apex5Input.h"
+#include "flydigi/Apex5Protocol.h"
+#include "platform/linux/EvdevRumble.h"
 #include "platform/linux/EvdevGrab.h"
 #include "platform/linux/AsyncDiagnostics.h"
 #include "platform/linux/BridgeLifecycle.h"
@@ -12,7 +15,7 @@
 #include "platform/linux/FeedbackBridge.h"
 #include "platform/linux/InputStream.h"
 #include "platform/linux/RuntimeSupport.h"
-#include "platform/linux/UhidDevice.h"
+#include "platform/linux/BackendPad.h"
 
 #include <algorithm>
 #include <csignal>
@@ -53,7 +56,7 @@ struct BridgeContext {
     linux_backend::AsyncDiagnostics diagnostics;
     linux_backend::ControllerSelector selector;
     linux_backend::DeferredSettings settings;
-    linux_backend::UhidDevice virtualPad;
+    linux_backend::BackendPad virtualPad;
     linux_backend::FeedbackState feedback;
     linux_backend::IdlePad idle;
 
@@ -61,6 +64,7 @@ struct BridgeContext {
         : options(o), telemetry(status),
           deadline(o.command == "bridge" && o.timed ? started + std::chrono::seconds(o.seconds) : Clock::time_point::max()),
           selector(o.device), idle(virtualPad, feedback) {
+        virtualPad.setVerbose(o.verbose);
         if (!o.traceFile.empty()) {
             traceFile.open(o.traceFile, std::ios::out | std::ios::trunc);
             require(traceFile.is_open(), "Cannot open HID trace file: " + o.traceFile);
@@ -271,13 +275,22 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
     if (options.command == "diagnose") {
         const bool uhid = ::access("/dev/uhid", R_OK | W_OK) == 0;
         const bool driver = std::filesystem::exists("/sys/bus/hid/drivers/playstation");
+        const bool vhci = std::filesystem::exists("/sys/module/vhci_hcd");
+        const bool audio = std::filesystem::exists("/sys/module/snd_usb_audio");
+        const bool usbip = ::access("/usr/bin/usbip", X_OK) == 0 || ::access("/usr/sbin/usbip", X_OK) == 0;
         if (options.json)
             std::cout << "{\"uhid_read_write\":" << (uhid ? "true" : "false")
                       << ",\"hid_playstation_registered\":" << (driver ? "true" : "false")
+                      << ",\"vhci_hcd_loaded\":" << (vhci ? "true" : "false")
+                      << ",\"snd_usb_audio_loaded\":" << (audio ? "true" : "false")
+                      << ",\"usbip_available\":" << (usbip ? "true" : "false")
                       << ",\"devices\":" << linux_backend::candidatesJson(candidates) << "}\n";
         else {
             std::cout << "UHID read/write access: " << (uhid ? "yes" : "no; check module and udev rules")
                       << "\nPlayStation HID driver registered: " << (driver ? "yes" : "no; check hid-playstation support")
+                      << "\nUSB/IP tool installed: " << (usbip ? "yes" : "no")
+                      << "\nUSB/IP client module loaded: " << (vhci ? "yes" : "no")
+                      << "\nUSB audio module loaded: " << (audio ? "yes" : "no")
                       << "\nApex candidates and permissions: " << linux_backend::candidatesJson(candidates) << '\n';
         }
         return 0;
@@ -319,6 +332,29 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         return 0;
     }
     if (context.ended()) { telemetry.status.cleanupOk = !context.settings.pending; return 0; }
+    if (options.nativeRumble) {
+        // Independent comparison: use the kernel gamepad belonging to this
+        // verified Apex 5. No vendor rumble, profile, trigger or virtual-pad
+        // changes are made during the native test.
+        require(apex5, "--native-rumble currently requires a verified Apex 5");
+        linux_backend::EvdevInput native;
+        require(native.open(device->info(), false, error), error);
+        require(native.hasRumble(), "The Apex 5 native gamepad does not expose writable FF_RUMBLE; select PC/XInput mode and check event-node permissions");
+        linux_backend::EvdevRumble rumble(native.nativeHandle(), options.rumbleStrength);
+        require(!rumble.failed(), rumble.error());
+        telemetry.status.feedbackBackend = "kernel-ff-rumble";
+        std::cout << "Native FF_RUMBLE via " << native.path() << ": strong="
+                  << options.leftMotor << ", weak=" << options.rightMotor
+                  << " (strength " << options.rumbleStrength << "%). Ctrl+C stops early.\n" << std::flush;
+        rumble.set(options.leftMotor, options.rightMotor);
+        const auto deadline = Clock::now() + std::chrono::seconds(options.seconds);
+        while (!stopping && Clock::now() < deadline && !rumble.failed())
+            std::this_thread::sleep_for(20ms);
+        const bool stopped = rumble.stop(error);
+        telemetry.status.cleanupOk = stopped;
+        require(stopped, error);
+        return 0;
+    }
     require(apex5 || pro || (!options.apexProfile && options.command != "test-profile-switch"), "Onboard profile selection is supported on Apex 5 and Apex 6 Pro only");
     require(apex5 || pro || options.command != "test-rgb", "RGB synchronization is supported on Apex 5 and Apex 6 Pro only");
     require(apex5 || pro || !options.lightbarRequested, "RGB synchronization is supported on Apex 5 and Apex 6 Pro only");
@@ -380,10 +416,21 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         });
         if (options.command == "test-rumble") {
             require(feedbackBridge.diagnosticGrips(options.leftMotor, options.rightMotor, error), error);
+            if (options.verbose && apex5) {
+                const auto low = asb::dualsense::scaleRumbleStrength(options.leftMotor, options.rumbleStrength);
+                const auto high = asb::dualsense::scaleRumbleStrength(options.rightMotor, options.rumbleStrength);
+                const auto report = asb::flydigi::buildRumble(low, high);
+                std::cout << "Apex 5 vendor HID write accepted: low=" << unsigned(low)
+                          << ", high=" << unsigned(high) << "; report:";
+                for (const auto byte : report)
+                    std::cout << ' ' << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
+                std::cout << std::dec << std::setfill(' ') << '\n' << std::flush;
+            }
             if (realtime) require(feedbackBridge.start(error), error);
             std::cout << "Mild grip rumble for " << options.seconds << " seconds. Ctrl+C stops early.\n" << std::flush;
             const auto deadline = Clock::now() + std::chrono::seconds(options.seconds);
             while (!stopping && Clock::now() < deadline && !feedbackBridge.failed()) std::this_thread::sleep_for(20ms);
+            feedbackBridge.poll();
             if (feedbackBridge.failed()) controllerRequire(false, feedbackBridge.error());
             return restore.restore() ? 0 : 1;
         }
@@ -424,6 +471,7 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
                     }
                 }
             }
+            feedbackBridge.poll();
             if (feedbackBridge.failed()) controllerRequire(false, feedbackBridge.error());
             if (realtime) std::cout << "Haptic frames: " << feedbackBridge.hapticFrames() << '\n';
             return restore.restore() ? 0 : 1;
@@ -549,7 +597,17 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         context.idle.stop();
         context.checkIdle();
         auto& virtualPad = context.virtualPad;
-        if (virtualPad.nativeHandle() < 0) require(virtualPad.create(addressFor(device->info()), error), error);
+        if (virtualPad.nativeHandle() < 0) {
+            std::string fallbackReason;
+            const bool waveform = device->identity()->supportsRealtimeHaptics();
+            require(virtualPad.create(addressFor(device->info()), options.backend,
+                                      waveform, options.pcmRate == 2000, error, fallbackReason), error);
+            if (!fallbackReason.empty())
+                std::cerr << "VIIPER unavailable: " << fallbackReason << ". Falling back to UHID (no audio haptics).\n";
+            std::cout << "Virtual controller backend: " << virtualPad.name()
+                      << (virtualPad.name() == "usbip" ? " (native USB audio haptics)" : " (HID only)") << '\n' << std::flush;
+        }
+        telemetry.status.virtualBackend = virtualPad.name();
         const auto startupDeadline = Clock::now() + 5s;
         const auto feedback = [&](const asb::dualsense::DualSenseFeedback& data) {
             context.feedback.remember(data);
@@ -597,6 +655,8 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
             s.inputForwarded = inputStats.forwarded; s.inputHeartbeats = inputStats.heartbeats;
             s.diagnosticDrops = diagnostics.dropped();
             s.hapticFrames = feedbackBridge.hapticFrames();
+            s.audioFrames = virtualPad.audioFrames();
+            s.feedbackDrops = virtualPad.droppedFeedback();
             s.rgbUpdates = rgb.updates; s.rgbWrites = rgb.writes; s.rgbErrors = rgb.writeFailures;
             s.rumbleUpdates = vibration.updates; s.rumbleWrites = vibration.writes;
             s.usbWrites = writes.writes + s.hapticFrames; s.coalesced = writes.coalesced; s.retries = device->asyncWriteRetries();
@@ -617,6 +677,7 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
                 require(false, error);
             }
             // Avoid taking error-string mutexes on every healthy input sample.
+            feedbackBridge.poll();
             if (feedbackBridge.failed()) controllerRequire(false, feedbackBridge.error());
             controllerRequire(!device->takeAsyncWriteError(error), error);
             if (lightbar && lightbar->failed()) {

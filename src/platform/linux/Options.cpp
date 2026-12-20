@@ -28,7 +28,7 @@ void check(bool condition, std::string_view message) {
 Options parseOptions(std::span<const std::string_view> args) {
     Options o;
     bool commandSet = false, strengthSet = false, gyroSet = false, rumbleSet = false;
-    bool zoneSet = false, brightnessSet = false;
+    bool zoneSet = false, brightnessSet = false, backendSet = false, pcmSet = false;
     bool triggerSet = false, motorsSet = false, touchSet = false, targetSet = false, lightbarSet = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         auto arg = args[i];
@@ -39,6 +39,7 @@ Options parseOptions(std::span<const std::string_view> args) {
         if (arg == "--sync-lightbar") { o.lightbar = true; o.lightbarRequested = true; lightbarSet = true; continue; }
         if (arg == "--no-zone-emulation") { o.zoneEmulation = false; zoneSet = true; continue; }
         if (arg == "--sweep") { o.sweep = true; continue; }
+        if (arg == "--native-rumble") { o.nativeRumble = true; continue; }
         if (arg == "--once") { o.once = true; continue; }
         if (arg == "--verbose") { o.verbose = true; continue; }
         if (arg == "--json") { o.json = true; continue; }
@@ -48,12 +49,19 @@ Options parseOptions(std::span<const std::string_view> args) {
         }
         if (arg == "--trigger-strength") arg = "--strength";
         if (arg == "--vibration-strength") arg = "--rumble-strength";
-        if (oneOf(arg, {"--device", "--strength", "--seconds", "--trace-hid", "--telemetry-json",
+        if (oneOf(arg, {"--backend", "--pcm-rate", "--device", "--strength", "--seconds", "--trace-hid", "--telemetry-json",
                         "--gyro-strength", "--gyro-yaw", "--rumble-strength", "--touchpad-profile",
                         "--lightbar-max-brightness", "--apex-profile", "--target", "--side", "--mode", "--level", "--left", "--right", "--color"})) {
             check(++i < args.size(), "Missing value for " + std::string(arg));
             const auto value = args[i];
-            if (arg == "--device") o.device = value;
+            if (arg == "--backend") {
+                check(oneOf(value, {"auto", "usbip", "uhid"}), "--backend must be auto, usbip or uhid");
+                backendSet = true;
+                o.backend = value == "usbip" ? Backend::UsbIp : value == "uhid" ? Backend::Uhid : Backend::Auto;
+            } else if (arg == "--pcm-rate") {
+                check(oneOf(value, {"1000", "2000"}), "--pcm-rate must be 1000 or 2000");
+                pcmSet = true; o.pcmRate = number(value, 1000, 2000);
+            } else if (arg == "--device") o.device = value;
             else if (arg == "--trace-hid") o.traceFile = value;
             else if (arg == "--telemetry-json") o.telemetryJson = value;
             else if (arg == "--strength") { o.strength = number(value, 0, 100); strengthSet = true; }
@@ -98,6 +106,8 @@ Options parseOptions(std::span<const std::string_view> args) {
         if (c != "bridge") check(o.seconds <= 30, "Test duration must be in 1..30 seconds");
     } else if (c == "test-rgb") o.seconds = 2;
     check(!o.once || c == "bridge", "--once requires bridge");
+    check(!backendSet || c == "bridge", "--backend requires bridge");
+    check(!pcmSet || c == "bridge", "--pcm-rate requires bridge");
     check(!strengthSet || oneOf(c, {"bridge", "test-triggers"}), "--strength requires bridge or test-triggers");
     check(!gyroSet || oneOf(c, {"bridge", "test-gyro", "input-status"}), "Gyro tuning requires bridge, test-gyro or input-status");
     check(!rumbleSet || oneOf(c, {"bridge", "test-rumble"}), "--rumble-strength requires bridge or test-rumble");
@@ -106,6 +116,7 @@ Options parseOptions(std::span<const std::string_view> args) {
     check(oneOf(o.mode, {"resistance", "weapon", "vibration", "bow", "normal"}) || dualsense::apex6WeaponPresetFromName(o.mode), "Unknown trigger test mode");
     check(!o.sweep || c == "test-triggers", "--sweep requires test-triggers");
     check(!motorsSet || c == "test-rumble", "--left/--right require test-rumble");
+    check(!o.nativeRumble || c == "test-rumble", "--native-rumble requires test-rumble");
     check(!o.color || c == "test-rgb", "--color requires test-rgb");
     check(!touchSet || c == "bridge", "Touchpad profiles require bridge");
     check(!o.apexProfile || oneOf(c, {"bridge", "test-profile-switch"}), "--apex-profile requires bridge or test-profile-switch");
@@ -145,10 +156,13 @@ void printHelp() {
         "                      Apex 6 Pro presets: machinegun, rifle, smg, lmg, pistol, shotgun,\n"
         "                      sniperrifle, sword, blade, dagger, axe, club; --sweep for scripted travel\n"
         "  test-rumble         Test --left 0..255 --right 0..255 (default 80 each)\n"
+        "                      --native-rumble: Apex 5 native kernel rumble comparison\n"
         "  test-gyro           Apex 4/5/6 Pro rotation/acceleration for 5 seconds\n"
         "  test-rgb            Apex 5/6 Pro: cycle RGB or test --color RRGGBB\n"
         "  test-profile-switch Temporarily select --target 1..4, then restore\n"
         "  reset               Stop triggers and rumble\n\n"
+        "  --backend MODE      auto (default), usbip (VIIPER audio), or uhid (HID only)\n"
+        "  --pcm-rate HZ       Apex 6 Pro: 1000 (default) or experimental 2000\n"
         "  --once              Exit instead of waiting/reconnecting (bridge only)\n"
         "  --device PATH       Select /dev/hidrawN from list\n"
         "  --seconds N         Bridge limit 1..86400; tests 1..30 (RGB: per color)\n"

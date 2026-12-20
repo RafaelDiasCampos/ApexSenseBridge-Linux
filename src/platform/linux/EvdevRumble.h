@@ -1,6 +1,9 @@
 #pragma once
 
 #include "dualsense/DualSenseFeedback.h"
+#include "haptics/HapticProcessor.h"
+
+#include <chrono>
 
 #include <atomic>
 #include <condition_variable>
@@ -19,6 +22,7 @@ public:
     EvdevRumble(Writer writer, unsigned strength);
     ~EvdevRumble();
     void handle(const dualsense::DualSenseFeedback& feedback);
+    void poll();
     void set(std::uint8_t left, std::uint8_t right);
     bool stop(std::string& error);
     bool failed() const { return failed_.load(std::memory_order_acquire); }
@@ -28,6 +32,12 @@ public:
 private:
     bool write(std::uint16_t left, std::uint16_t right, std::string& error);
     void run();
+    void submitMixed(bool force);
+    // Only the bridge/event-loop thread accesses these mixer values.
+    using Clock = std::chrono::steady_clock;
+    haptics::HapticProcessor processor_;
+    haptics::MotorLevels standard_{}, audio_{}, lastMixed_{};
+    Clock::time_point lastAudio_{}, lastMixedAt_{};
     int fd_ = -1, effect_ = -1;
     Writer writer_;
     unsigned strength_;

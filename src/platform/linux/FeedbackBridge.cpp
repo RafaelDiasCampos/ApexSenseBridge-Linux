@@ -12,7 +12,7 @@ FeedbackBridge::FeedbackBridge(flydigi::Apex5Device& device, const Options& opti
         triggers_->setZoneUnits(dualsense::productionZoneUnits());
         rumble_ = std::make_unique<dualsense::RumbleBridge>(device, haptics::HapticConfig{}, options.rumbleStrength);
     } else if (device.identity()->supportsRealtimeHaptics()) {
-        apex6_ = std::make_unique<dualsense::Apex6HapticBridge>(device, haptics::HapticConfig{}, options.command != "test-triggers", options.strength, options.rumbleStrength);
+        apex6_ = std::make_unique<dualsense::Apex6HapticBridge>(device, haptics::HapticConfig{}, options.command != "test-triggers", options.strength, options.rumbleStrength, 100, 0, 100, options.pcmRate);
     }
 }
 FeedbackBridge::~FeedbackBridge() { std::string ignored; (void)stop(ignored); }
@@ -48,6 +48,7 @@ void FeedbackBridge::handle(const dualsense::DualSenseFeedback& feedback) {
     if (apex6_) apex6_->handle(feedback);
     if (evdev_) evdev_->handle(feedback);
 }
+void FeedbackBridge::poll() { if (rumble_) rumble_->poll(); if (evdev_) evdev_->poll(); }
 void FeedbackBridge::updateTriggerPositions(std::uint8_t left, std::uint8_t right) {
     if (triggers_) triggers_->updateTriggerPositions(left, right);
     if (apex6_) apex6_->updateTriggerPositions(left, right);

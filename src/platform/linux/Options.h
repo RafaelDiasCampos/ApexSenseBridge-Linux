@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dualsense/TouchpadGestureProfile.h"
+#include "platform/linux/VirtualPad.h"
 
 #include <array>
 #include <optional>
@@ -11,11 +12,13 @@
 namespace asb::platform::linux_backend {
 
 struct Options {
+    Backend backend = Backend::Auto;
+    unsigned pcmRate = 1000;
     std::string command = "bridge", device, traceFile, telemetryJson;
     unsigned strength = 100, seconds = 5, gyroStrength = 100, gyroYaw = 100, rumbleStrength = 100;
     unsigned leftMotor = 80, rightMotor = 80, level = 1;
     bool grab = true, lightbar = true, json = false, timed = false;
-    bool zoneEmulation = true, sweep = false;
+    bool zoneEmulation = true, sweep = false, nativeRumble = false;
     unsigned lightbarBrightness = 100;
     bool lightbarRequested = false, verbose = false, once = false;
     std::string side = "both", mode = "resistance";

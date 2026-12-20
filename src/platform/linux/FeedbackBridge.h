@@ -21,6 +21,7 @@ public:
     bool failed() const;
     std::string error() const;
     void handle(const dualsense::DualSenseFeedback& feedback);
+    void poll();
     void updateTriggerPositions(std::uint8_t left, std::uint8_t right);
     bool diagnosticTrigger(const ForceTriggerCommand& command, std::string& error);
     bool diagnosticApex6Trigger(TriggerSide side, std::string& error);

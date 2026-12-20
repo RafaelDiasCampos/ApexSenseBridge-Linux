@@ -277,7 +277,8 @@ V3 vendor motion is not decoded. Sources:
 
 ## 5. Virtual DualSense side
 
-The bridge creates a UHID USB controller with Sony VID/PID `054c:0ce6`.
+Both backends expose Sony VID/PID `054c:0ce6`. The UHID fallback creates
+a virtual HID-only USB controller.
 Input uses report `01` (64 bytes), including buttons, sticks, independent
 triggers, sensor timestamp/motion, battery and synthetic touch contacts. Native
 USB feedback report `02` is accepted at 48–64 bytes and decoded into separate
@@ -286,9 +287,13 @@ Feature replies include calibration `05`, address `09`, firmware `20`, and the
 `08` setup exchange needed by the Proton/Overwatch initialization path. Unknown
 feature requests fail rather than reporting fabricated success.
 
-This is **not a complete physical DualSense**: there is no USB audio interface,
-so native PCM haptics cannot reach the bridge. USB/HID support in the game and
-Proton is still required; Steam Input translation can hide native feedback.
+The default backend instead tries VIIPER USB/IP, which exposes the composite
+USB HID and four-channel audio device. The ASB14 C ABI delivers HID output,
+5 ms audio energy/peak/transient envelopes and (for Apex 6 Pro) 8 ms 1/2 kHz
+stereo PCM blocks. A bounded, eventfd-woken feedback queue delivers these on
+the Linux event loop. UHID fallback lacks the USB audio interface. Native
+DualSense support in the game and Proton is still required; Steam Input can
+hide native feedback.
 Sources:
 [USB reports](https://github.com/RafaelDiasCampos/ApexSenseBridge-Linux/blob/main/src/platform/linux/DualSenseReports.cpp),
 [UHID handling](https://github.com/RafaelDiasCampos/ApexSenseBridge-Linux/blob/main/src/platform/linux/UhidDevice.cpp).

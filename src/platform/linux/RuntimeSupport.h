@@ -63,9 +63,9 @@ struct SessionStatus {
     std::uint64_t rumbleUpdates = 0, rumbleWrites = 0, usbWrites = 0, coalesced = 0, retries = 0;
     std::uint64_t touchTaps = 0, touchSwipes = 0, batteryRefreshFailures = 0;
     std::uint64_t inputForwarded = 0, inputHeartbeats = 0, diagnosticDrops = 0;
-    std::string model, feedbackBackend;
+    std::string model, feedbackBackend, virtualBackend = "none";
     bool batteryAvailable = false, motionSupported = false, rgbSupported = false;
-    std::uint64_t hapticFrames = 0, connections = 0;
+    std::uint64_t hapticFrames = 0, connections = 0, audioFrames = 0, feedbackDrops = 0;
 };
 
 void printPeriodicStatus(std::ostream& out, const SessionStatus& status, bool verbose);

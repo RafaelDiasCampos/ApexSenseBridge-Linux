@@ -1,0 +1,46 @@
+--- a/internal/server/api/autoattach_linux.go
++++ b/internal/server/api/autoattach_linux.go
+@@ -10,6 +10,7 @@
+ 	"os"
+ 	"os/exec"
+ 	"strconv"
++	"time"
+ 
+ 	"github.com/Alia5/VIIPER/usbip"
+ )
+@@ -17,16 +18,27 @@
+ func attachLocalhostClientImpl(ctx context.Context, deviceExportMeta *usbip.ExportMeta, usbipServerPort uint16, _ bool, logger *slog.Logger) error {
+ 	logger.Info("Auto-attaching localhost client", "busID", deviceExportMeta.BusID, "deviceID", deviceExportMeta.DevID)
+ 
+-	cmd := exec.CommandContext(
+-		ctx,
+-		"usbip",
+-		"--tcp-port",
+-		strconv.FormatUint(uint64(usbipServerPort), 10),
+-		"attach",
+-		"-r", "localhost",
++	// ApexSenseBridge runs without privileges. Only the fixed system USB/IP
++	// executable may be invoked through noninteractive sudo, and only for
++	// loopback attachment. The administrator must explicitly authorize this.
++	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
++	defer cancel()
++	args := []string{
++		"--tcp-port", strconv.FormatUint(uint64(usbipServerPort), 10),
++		"attach", "-r", "127.0.0.1",
+ 		"-b", fmt.Sprintf("%d-%d", deviceExportMeta.BusID, deviceExportMeta.DevID),
+-	)
++	}
++	cmd := exec.CommandContext(ctx, "usbip", args...)
+ 	output, err := cmd.CombinedOutput()
++	if err != nil && os.Geteuid() != 0 && ctx.Err() == nil {
++		for _, path := range []string{"/usr/bin/usbip", "/usr/sbin/usbip"} {
++			if info, statErr := os.Stat(path); statErr == nil && info.Mode().IsRegular() {
++				privilegedArgs := append([]string{"-n", "--", path}, args...)
++				output, err = exec.CommandContext(ctx, "/usr/bin/sudo", privilegedArgs...).CombinedOutput()
++				break
++			}
++		}
++	}
+ 	if err != nil {
+ 		logger.Error("Failed to attach device",
+ 			"error", err,

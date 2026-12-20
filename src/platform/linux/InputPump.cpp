@@ -8,15 +8,15 @@
 namespace asb::platform::linux_backend {
 using namespace std::chrono_literals;
 
-InputPump::InputPump(InputStream& input, InputPipeline& pipeline, UhidDevice& pad,
+InputPump::InputPump(InputStream& input, InputPipeline& pipeline, VirtualPad& pad,
                      const dualsense::DualSenseInputState& initial)
     : input_(&input), pipeline_(pipeline), pad_(pad), physical_(initial) {}
 
-InputPump::InputPump(EvdevInput& input, InputPipeline& pipeline, UhidDevice& pad,
+InputPump::InputPump(EvdevInput& input, InputPipeline& pipeline, VirtualPad& pad,
                      const dualsense::DualSenseInputState& initial, InputStream* metadata)
     : evdev_(&input), metadata_(metadata), pipeline_(pipeline), pad_(pad), physical_(initial) {}
 
-bool InputPump::step(const UhidDevice::Handler& feedback, const Observer& observer, std::string& error) {
+bool InputPump::step(const VirtualPad::Handler& feedback, const Observer& observer, std::string& error) {
     physicalFailure_ = false;
     // Either descriptor wakes the same wait immediately. Only quiet periods
     // use the 1 ms heartbeat timer (touch gestures and sensor/host timestamps).
@@ -33,7 +33,7 @@ bool InputPump::step(const UhidDevice::Handler& feedback, const Observer& observ
     for (const auto& entry : ready) {
         if (entry.revents & (POLLERR | POLLHUP | POLLNVAL)) {
             physicalFailure_ = entry.fd != pad_.nativeHandle();
-            error = physicalFailure_ ? "Apex input stream disconnected" : "UHID connection closed";
+            error = physicalFailure_ ? "Apex input stream disconnected" : "Virtual DualSense connection closed";
             return false;
         }
     }

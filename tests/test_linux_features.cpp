@@ -68,6 +68,10 @@ void optionTests() {
     bad({"identify", "--once"});
     assert(options({"--verbose"}).verbose);
     assert(options({"list", "--json", "--verbose"}).json);
+    assert(options({"test-rumble", "--native-rumble"}).nativeRumble);
+    assert(!options({"test-rumble"}).nativeRumble);
+    bad({"bridge", "--native-rumble"});
+    bad({"identify", "--native-rumble"});
     auto o = options({"bridge-triggers", "--trigger-strength", "75", "--vibration-strength", "150", "--apex-profile", "4",
                       "--touchpad-profile", "death-stranding-2", "--seconds", "3600", "--gyro-yaw", "50"});
     assert(o.command == "bridge" && o.strength == 75 && o.rumbleStrength == 150 && o.apexProfile == 3);

@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 add_compile_definitions(ASB_RELEASE_LABEL="${PROJECT_VERSION}")
 find_package(Threads REQUIRED)
+include(GNUInstallDirs)
 
 add_library(asb_core STATIC
     src/core/ApexProfileRestoreGuard.cpp
@@ -49,16 +50,47 @@ add_library(asb_core STATIC
     src/platform/linux/HidReportDescriptor.cpp
     src/platform/linux/DualSenseDescriptor.cpp
     src/platform/linux/DualSenseReports.cpp
+    src/platform/linux/BackendPad.cpp
+    src/platform/linux/ViiperDevice.cpp
     src/platform/linux/UhidDevice.cpp
     src/platform/linux/EvdevGrab.cpp
 )
 target_include_directories(asb_core PUBLIC src)
 target_compile_options(asb_core PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(asb_core PUBLIC Threads::Threads)
+target_link_libraries(asb_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
 add_executable(ApexSenseBridge src/platform/linux/LinuxMain.cpp)
 target_compile_options(ApexSenseBridge PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ApexSenseBridge PRIVATE asb_core)
+# The bridge uses dlopen so a regular offline C++ build remains usable via
+# UHID. For full USB audio builds, compile the pinned ASB-patched library.
+option(ASB_BUILD_VIIPER "Build the optional USB/IP audio-haptics library" OFF)
+set(ASB_VIIPER_SOURCE_DIR "" CACHE PATH "Existing VIIPER Git checkout (optional)")
+set_target_properties(ApexSenseBridge PROPERTIES
+    BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN;$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+if(ASB_BUILD_VIIPER)
+    find_program(ASB_GO go REQUIRED)
+    find_package(Git REQUIRED)
+    set(viiper_library "${CMAKE_CURRENT_BINARY_DIR}/libVIIPER.so")
+    set(viiper_source_args "")
+    if(ASB_VIIPER_SOURCE_DIR)
+        set(viiper_source_args "${ASB_VIIPER_SOURCE_DIR}")
+    endif()
+    add_custom_command(OUTPUT "${viiper_library}" BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/viiper-base.tar.gz"
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build-libviiper-linux.sh"
+            "${viiper_library}" ${viiper_source_args}
+        DEPENDS scripts/build-libviiper-linux.sh
+            third_party/viiper-patches/viiper-v0.7.0-asb.patch
+            third_party/viiper-patches/viiper-linux-autoattach.patch
+            third_party/viiper-patches/viiper-linux-cleanup.patch
+            third_party/viiper-patches/viiper-linux-framing.patch
+        VERBATIM)
+    add_custom_target(asb_viiper ALL DEPENDS "${viiper_library}")
+    add_dependencies(ApexSenseBridge asb_viiper)
+    install(FILES "${viiper_library}" DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endif()
+
 
 install(TARGETS ApexSenseBridge RUNTIME DESTINATION bin)
 install(PROGRAMS scripts/apexsensebridge-steam DESTINATION bin)
@@ -101,6 +133,13 @@ if(BUILD_TESTING)
     asb_test(asb_apex6_profile_tests apex6_profile tests/test_apex6_profile.cpp)
     asb_test(asb_feedback_router_tests feedback_router tests/test_feedback_router.cpp)
     asb_test(asb_motion_tilt_tests motion_tilt tests/test_motion_tilt.cpp)
+
+    add_library(asb_mock_viiper SHARED tests/mock_viiper.cpp)
+    add_executable(asb_linux_viiper_tests tests/test_linux_viiper.cpp)
+    target_link_libraries(asb_linux_viiper_tests PRIVATE asb_core)
+    target_compile_options(asb_linux_viiper_tests PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME linux_viiper_audio COMMAND asb_linux_viiper_tests $<TARGET_FILE:asb_mock_viiper>)
+    set_tests_properties(linux_viiper_audio PROPERTIES TIMEOUT 15)
 
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME linux_steam_launcher COMMAND ${Python3_EXECUTABLE}
