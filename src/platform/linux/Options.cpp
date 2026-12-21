@@ -1,5 +1,6 @@
 #include "platform/linux/Options.h"
 #include "dualsense/Apex6TriggerEffect.h"
+#include "dualsense/EffectStrength.h"
 
 #include <algorithm>
 #include <charconv>
@@ -28,12 +29,15 @@ void check(bool condition, std::string_view message) {
 Options parseOptions(std::span<const std::string_view> args) {
     Options o;
     bool commandSet = false, strengthSet = false, gyroSet = false, rumbleSet = false;
-    bool zoneSet = false, brightnessSet = false, backendSet = false, pcmSet = false;
+    bool zoneSet = false, brightnessSet = false, backendSet = false, pcmSet = false, audioVolumeSet = false;
     bool triggerSet = false, motorsSet = false, touchSet = false, targetSet = false, lightbarSet = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         auto arg = args[i];
         if (arg == "--help" || arg == "-h") { o.command = "help"; return o; }
         if (arg == "--version") { o.command = "version"; return o; }
+        if (arg == "--force-audio-volume" || arg == "--no-force-audio-volume") {
+            o.forceAudioVolume = arg == "--force-audio-volume"; audioVolumeSet = true; continue;
+        }
         if (arg == "--no-grab") { o.grab = false; continue; }
         if (arg == "--no-lightbar") { o.lightbar = false; o.lightbarRequested = false; lightbarSet = true; continue; }
         if (arg == "--sync-lightbar") { o.lightbar = true; o.lightbarRequested = true; lightbarSet = true; continue; }
@@ -68,7 +72,7 @@ Options parseOptions(std::span<const std::string_view> args) {
             else if (arg == "--seconds") { o.seconds = number(value, 1, 86400); o.timed = true; }
             else if (arg == "--gyro-strength") { o.gyroStrength = number(value, 0, 400); gyroSet = true; }
             else if (arg == "--gyro-yaw") { o.gyroYaw = number(value, 0, 400); gyroSet = true; }
-            else if (arg == "--rumble-strength") { o.rumbleStrength = number(value, 0, 200); rumbleSet = true; }
+            else if (arg == "--rumble-strength") { o.rumbleStrength = number(value, 0, dualsense::kMaxRumbleStrengthPercent); rumbleSet = true; }
             else if (arg == "--lightbar-max-brightness") { o.lightbarBrightness = number(value, 0, 100); brightnessSet = true; }
             else if (arg == "--left") { o.leftMotor = number(value, 0, 255); motorsSet = true; }
             else if (arg == "--right") { o.rightMotor = number(value, 0, 255); motorsSet = true; }
@@ -108,6 +112,7 @@ Options parseOptions(std::span<const std::string_view> args) {
     check(!o.once || c == "bridge", "--once requires bridge");
     check(!backendSet || c == "bridge", "--backend requires bridge");
     check(!pcmSet || c == "bridge", "--pcm-rate requires bridge");
+    check(!audioVolumeSet || c == "bridge", "Audio volume options require bridge");
     check(!strengthSet || oneOf(c, {"bridge", "test-triggers"}), "--strength requires bridge or test-triggers");
     check(!gyroSet || oneOf(c, {"bridge", "test-gyro", "input-status"}), "Gyro tuning requires bridge, test-gyro or input-status");
     check(!rumbleSet || oneOf(c, {"bridge", "test-rumble"}), "--rumble-strength requires bridge or test-rumble");
@@ -162,12 +167,14 @@ void printHelp() {
         "  test-profile-switch Temporarily select --target 1..4, then restore\n"
         "  reset               Stop triggers and rumble\n\n"
         "  --backend MODE      auto (default), usbip (VIIPER audio), or uhid (HID only)\n"
+        "  --force-audio-volume  Keep virtual USB audio at 100% and unmuted (default)\n"
+        "  --no-force-audio-volume  Leave desktop audio mixer untouched\n"
         "  --pcm-rate HZ       Apex 6 Pro: 1000 (default) or experimental 2000\n"
         "  --once              Exit instead of waiting/reconnecting (bridge only)\n"
         "  --device PATH       Select /dev/hidrawN from list\n"
         "  --seconds N         Bridge limit 1..86400; tests 1..30 (RGB: per color)\n"
         "  --strength N        Trigger strength 0..100 (default 100)\n"
-        "  --rumble-strength N Grip rumble 0..200 (default 100)\n"
+        "  --rumble-strength N Grip rumble 0..500 (default 100)\n"
         "  --gyro-strength N   Rotation sensitivity 0..400 (default 100)\n"
         "  --gyro-yaw N        Additional yaw sensitivity 0..400 (default 100)\n"
         "  --apex-profile N    Apex 5/6 Pro: temporary slot 1..4; restored on exit\n"

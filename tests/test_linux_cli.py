@@ -19,10 +19,11 @@ for args in [
     ("bridge", "--backend", "wrong"),
     ("bridge", "--pcm-rate", "1500"),
     ("identify", "--backend", "usbip"),
+    ("identify", "--no-force-audio-volume"),
     ("bridge", "--gyro-strength", "401"),
     ("bridge", "--gyro-strength", "-1"),
     ("bridge", "--gyro-yaw", "-1"),
-    ("bridge", "--rumble-strength", "201"),
+    ("bridge", "--rumble-strength", "501"),
     ("test-rumble", "--left", "256"),
     ("test-triggers", "--mode", "invalid"),
     ("test-triggers", "--side", "invalid"),
@@ -44,6 +45,7 @@ for args in [
 assert "Linux v10" in run("--version").stdout
 assert "--touchpad-profile" in run("--help").stdout
 assert "--verbose" in run("--help").stdout
+assert "--no-force-audio-volume" in run("--help").stdout
 assert "--backend" in run("--help").stdout and "--pcm-rate" in run("--help").stdout
 read_fd, write_fd = os.pipe()
 os.close(read_fd)

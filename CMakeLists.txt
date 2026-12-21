@@ -52,6 +52,7 @@ add_library(asb_core STATIC
     src/platform/linux/DualSenseReports.cpp
     src/platform/linux/BackendPad.cpp
     src/platform/linux/ViiperDevice.cpp
+    src/platform/linux/AudioVolumeLock.cpp
     src/platform/linux/UhidDevice.cpp
     src/platform/linux/EvdevGrab.cpp
 )
@@ -84,6 +85,8 @@ if(ASB_BUILD_VIIPER)
             third_party/viiper-patches/viiper-linux-autoattach.patch
             third_party/viiper-patches/viiper-linux-cleanup.patch
             third_party/viiper-patches/viiper-linux-framing.patch
+            third_party/viiper-patches/viiper-linux-envelope-pacing.patch
+            third_party/viiper-patches/viiper-linux-frequency-bands.patch
         VERBATIM)
     add_custom_target(asb_viiper ALL DEPENDS "${viiper_library}")
     add_dependencies(ApexSenseBridge asb_viiper)

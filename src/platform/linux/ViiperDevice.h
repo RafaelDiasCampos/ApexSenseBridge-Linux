@@ -32,6 +32,7 @@ public:
     std::string_view name() const noexcept override { return "usbip"; }
     void setTraceHandler(TraceHandler handler) override;
     void setVerbose(bool enabled) noexcept;
+    void setForceAudioVolume(bool enabled) noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

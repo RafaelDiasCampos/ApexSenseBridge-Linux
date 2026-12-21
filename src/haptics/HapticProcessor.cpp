@@ -71,9 +71,20 @@ MotorLevels HapticProcessor::process(
         return {};
     }
 
-    // VIIPER's left/right fields are the two DualSense haptic audio channels.
-    // Command 0x12 exposes the APEX left/low and right/high grip motors in the
-    // corresponding byte order, preserving the game's spatial separation.
+    // Conventional motors are asymmetric: low frequencies drive the strong
+    // motor and high frequencies drive the weak motor, independent of which
+    // DualSense audio channel carried the effect.
+    if (config_.useFrequencyBands && feedback.hasAudioFrequencyBands) {
+        return {
+            mapChannel(feedback.bandEnergy[0], feedback.bandPeak[0],
+                       feedback.bandTransient[0], config_),
+            mapChannel(feedback.bandEnergy[1], feedback.bandPeak[1],
+                       feedback.bandTransient[1], config_),
+        };
+    }
+
+    // Older VIIPER libraries only supply spatial envelopes. Preserve their
+    // original mapping, also used by the Apex 6 Pro's non-PCM fallback.
     return {
         mapChannel(feedback.leftEnergy, feedback.leftPeak,
                    feedback.leftTransient, config_),

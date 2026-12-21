@@ -56,6 +56,10 @@ void bad(std::initializer_list<std::string_view> args) {
 
 void optionTests() {
     assert(!options({}).verbose);
+    assert(options({}).forceAudioVolume);
+    assert(options({"--force-audio-volume"}).forceAudioVolume);
+    assert(!options({"--no-force-audio-volume"}).forceAudioVolume);
+    bad({"identify", "--no-force-audio-volume"});
     assert(options({}).zoneEmulation && !options({"--no-zone-emulation"}).zoneEmulation);
     assert(options({"--lightbar-max-brightness", "40"}).lightbarBrightness == 40);
     assert(options({"test-triggers", "--mode", "sniperrifle", "--sweep"}).sweep);
@@ -76,6 +80,9 @@ void optionTests() {
                       "--touchpad-profile", "death-stranding-2", "--seconds", "3600", "--gyro-yaw", "50"});
     assert(o.command == "bridge" && o.strength == 75 && o.rumbleStrength == 150 && o.apexProfile == 3);
     assert(o.touchpadProfile == asb::dualsense::TouchpadGestureProfile::DeathStranding2 && o.timed && o.seconds == 3600 && o.gyroYaw == 50);
+    assert(options({"bridge", "--rumble-strength", "500"}).rumbleStrength == 500);
+    assert(options({"test-rumble", "--vibration-strength", "500"}).rumbleStrength == 500);
+    bad({"bridge", "--rumble-strength", "501"});
     assert(options({"clear"}).command == "reset");
     assert(options({"test-input", "--json"}).command == "input-status");
     assert(options({"--version"}).command == "version");

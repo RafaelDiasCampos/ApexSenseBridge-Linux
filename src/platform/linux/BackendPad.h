@@ -31,6 +31,7 @@ public:
     std::uint64_t droppedFeedback() const noexcept override { return active_ ? active_->droppedFeedback() : 0; }
     std::string_view name() const noexcept override { return active_ ? active_->name() : "none"; }
     void setVerbose(bool enabled) noexcept { viiper_.setVerbose(enabled); }
+    void setForceAudioVolume(bool enabled) noexcept { viiper_.setForceAudioVolume(enabled); }
     void setTraceHandler(TraceHandler handler) override {
         uhid_.setTraceHandler(handler);
         viiper_.setTraceHandler(std::move(handler));

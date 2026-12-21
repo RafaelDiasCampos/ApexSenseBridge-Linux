@@ -94,6 +94,14 @@ bool decodeViiperFeedbackFrame(std::uint8_t frameType,
         decoded.rightPeak = readU16(payload, 10);
         decoded.leftTransient = readU16(payload, 12);
         decoded.rightTransient = readU16(payload, 14);
+        if (payload.size() >= 28) {
+            decoded.hasAudioFrequencyBands = true;
+            for (std::size_t i = 0; i < 2; ++i) {
+                decoded.bandEnergy[i] = readU16(payload, 16 + 2 * i);
+                decoded.bandPeak[i] = readU16(payload, 20 + 2 * i);
+                decoded.bandTransient[i] = readU16(payload, 24 + 2 * i);
+            }
+        }
         feedback = decoded;
         return true;
     }

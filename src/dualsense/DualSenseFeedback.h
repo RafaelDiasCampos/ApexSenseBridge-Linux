@@ -33,6 +33,14 @@ struct DualSenseFeedback {
     std::uint16_t leftTransient = 0;
     std::uint16_t rightTransient = 0;
 
+    // Optional 48 kHz frequency-band measurements in envelope mode.
+    // Order: low/strong, high/weak; both incorporate both haptic channels.
+    // Old ASB14 libraries omit this trailer.
+    bool hasAudioFrequencyBands = false;
+    std::array<std::uint16_t, 2> bandEnergy{};
+    std::array<std::uint16_t, 2> bandPeak{};
+    std::array<std::uint16_t, 2> bandTransient{};
+
     // Eight 1 ms samples per channel, already low-pass filtered and decimated
     // from the virtual DualSense's 48 kHz haptic-audio endpoint.
     std::array<std::int16_t, 8> leftHapticSamples{};

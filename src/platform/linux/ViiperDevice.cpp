@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // C ABI adapted from upstream ASB WindowsLibViiperVirtualDualSense.cpp.
 #include "platform/linux/ViiperDevice.h"
+#include "platform/linux/AudioVolumeLock.h"
 
 #include <algorithm>
 #include <atomic>
@@ -129,7 +130,7 @@ std::string readLine(const std::filesystem::path& path) {
 
 // Require the new HID device AND an ALSA card belonging to its USB parent.
 // A successful usbip invocation alone does not prove the audio driver bound.
-struct UsbDeviceStatus { std::filesystem::path hid; bool audio = false; };
+struct UsbDeviceStatus { std::filesystem::path hid, cardLink, cardPath; };
 UsbDeviceStatus findAudioDevice(const std::filesystem::path& sysfs, const std::string& mac) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -152,9 +153,9 @@ UsbDeviceStatus findAudioDevice(const std::filesystem::path& sysfs, const std::s
             for (const auto& card : fs::directory_iterator(sysfs / "class/sound", ec)) {
                 if (!card.path().filename().string().starts_with("card")) continue;
                 const auto real = fs::canonical(card.path(), ec);
-                if (!ec && real.string().starts_with(path.string() + "/")) return {hidPath, true};
+                if (!ec && real.string().starts_with(path.string() + "/")) return {hidPath, card.path(), real};
             }
-            return {hidPath, false};
+            return {hidPath, {}, {}};
         }
     }
     return {};
@@ -169,8 +170,10 @@ struct ViiperDevice::Impl {
     Handle server = 0, device = 0;
     std::uint32_t bus = 0;
     std::uintptr_t token = 0;
-    bool ready = false, waveform = false, waveform2k = false, fallbackSafe = true, verbose = false;
+    bool ready = false, waveform = false, waveform2k = false, frequencyBands = false, fallbackSafe = true, verbose = false;
     std::shared_ptr<FeedbackQueue> queue;
+    AudioVolumeLock volumeLock;
+    bool forceAudioVolume = true;
     TraceHandler trace;
     std::size_t traceLines = 0;
     std::chrono::steady_clock::time_point nextHealthCheck{};
@@ -249,19 +252,25 @@ bool ViiperDevice::create(const std::array<std::uint8_t, 6>& address, bool wavef
         return fail("USB/IP attach failed; install usbip, load vhci-hcd and authorize local USB/IP attachment (see README)");
     s.waveform = waveform;
     s.waveform2k = waveform && waveform2k;
+    // ASB15 adds opt-in frequency-band envelopes. ASB14 remains usable
+    // with the original spatial conversion if the installed library is old.
+    s.frequencyBands = !waveform && s.patchVersion() >= 15;
     if (!s.setCallback(s.device, rawOutput, s.token))
         return fail("Could not register VIIPER feedback callback");
-    auto input = dualsense::buildViiperInput({}, s.waveform, s.waveform2k);
+    auto input = dualsense::buildViiperInput({}, s.waveform, s.waveform2k, s.frequencyBands);
     if (!s.setInput(s.device, input.data(), static_cast<std::uint32_t>(input.size())))
         return fail("Could not initialize VIIPER input");
 
     const auto deadline = std::chrono::steady_clock::now() + 4s;
     bool audioReady = false;
+    std::filesystem::path cardLink, cardPath;
     do {
         try {
             auto found = findAudioDevice(s.sysfs, mac);
             s.hidPath = std::move(found.hid);
-            audioReady = found.audio;
+            cardLink = std::move(found.cardLink);
+            cardPath = std::move(found.cardPath);
+            audioReady = !cardLink.empty();
         } catch (const std::filesystem::filesystem_error&) { s.hidPath.clear(); }
         if (audioReady) break;
         std::this_thread::sleep_for(50ms);
@@ -271,9 +280,18 @@ bool ViiperDevice::create(const std::array<std::uint8_t, 6>& address, bool wavef
             return fail("USB/IP attached but matching DualSense HID did not appear; check USB/IP enumeration and hid-playstation");
         return fail("USB/IP DualSense HID appeared, but its USB audio card did not; check snd-usb-audio");
     }
+    if (s.forceAudioVolume) {
+        try { s.volumeLock.start(std::move(cardLink), std::move(cardPath), s.verbose); }
+        catch (...) { std::fprintf(stderr, "Could not start virtual DualSense audio volume enforcement.\n"); }
+    }
     s.nextHealthCheck = std::chrono::steady_clock::now() + 1s;
     s.ready = true;
     if (s.trace) s.trace("CREATE USB/IP VIIPER DualSense with USB audio");
+    if (s.verbose && !s.waveform) {
+        viiperLog(0, s.frequencyBands
+            ? "Audio rumble: frequency bands (100 Hz crossover, strong/weak)"
+            : "Audio rumble: legacy spatial envelopes (ASB14 library)");
+    }
     error.clear();
     return true;
 }
@@ -281,6 +299,7 @@ bool ViiperDevice::create(const std::array<std::uint8_t, 6>& address, bool wavef
 void ViiperDevice::close() noexcept {
     auto& s = *impl_;
     s.ready = false;
+    s.volumeLock.stop();
     // Remove token first, so even callbacks delayed until after this object is
     // destroyed cannot touch it. Pending callbacks keep only the queue alive.
     if (s.token) {
@@ -305,6 +324,7 @@ std::uint64_t ViiperDevice::audioFrames() const noexcept { return impl_->queue ?
 std::uint64_t ViiperDevice::droppedFeedback() const noexcept { return impl_->queue ? impl_->queue->dropped.load() : 0; }
 void ViiperDevice::setTraceHandler(TraceHandler handler) { impl_->trace = std::move(handler); }
 void ViiperDevice::setVerbose(bool enabled) noexcept { impl_->verbose = enabled; }
+void ViiperDevice::setForceAudioVolume(bool enabled) noexcept { impl_->forceAudioVolume = enabled; }
 
 bool ViiperDevice::update(const dualsense::DualSenseInputState& state, std::string& error) {
     auto& s = *impl_;
@@ -315,7 +335,7 @@ bool ViiperDevice::update(const dualsense::DualSenseInputState& state, std::stri
         if (!std::filesystem::exists(s.hidPath, ec)) { error = "USB/IP DualSense disappeared"; return false; }
         s.nextHealthCheck = now + 1s;
     }
-    auto input = dualsense::buildViiperInput(state, s.waveform, s.waveform2k);
+    auto input = dualsense::buildViiperInput(state, s.waveform, s.waveform2k, s.frequencyBands);
     if (!s.setInput(s.device, input.data(), static_cast<std::uint32_t>(input.size()))) {
         error = "VIIPER DualSense input update failed"; return false;
     }

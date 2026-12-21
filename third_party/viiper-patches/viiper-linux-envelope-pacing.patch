@@ -1,0 +1,86 @@
+diff --git a/device/dualsense/asb_extensions.go b/device/dualsense/asb_extensions.go
+index a3dd901..4a72953 100644
+--- a/device/dualsense/asb_extensions.go
++++ b/device/dualsense/asb_extensions.go
+@@ -290,10 +290,11 @@ func (d *DualSense) UpdateASBInputState(data []byte) error {
+ 	return nil
+ }
+ 
+-// PaceIsoOutTransfers is enabled only for ApexSenseBridge's raw-waveform
+-// mode. Legacy ASB sessions retain VIIPER's existing ISO completion timing.
++// PaceIsoOutTransfers follows the USB packet clock for raw waveforms and
++// optionally for envelope-only playback (Apex 4/5). Preserve legacy timing
++// unless ASB_PACE_USB_AUDIO=1 was set when the device was created.
+ func (d *DualSense) PaceIsoOutTransfers() bool {
+-	return d.audioWaveMode.Load() != audioWaveOff
++	return d.paceAudioEnvelopes || d.audioWaveMode.Load() != audioWaveOff
+ }
+ 
+ func (d *DualSense) HandleIsoTransfer(ep uint32, dir uint32, out []byte, packets []usb.IsoPacket) ([]byte, []usb.IsoPacket) {
+diff --git a/device/dualsense/asb_extensions_test.go b/device/dualsense/asb_extensions_test.go
+index 1ac0587..15be4dc 100644
+--- a/device/dualsense/asb_extensions_test.go
++++ b/device/dualsense/asb_extensions_test.go
+@@ -340,3 +340,30 @@ func TestASBAudioWaveformIsOptIn(t *testing.T) {
+ 		t.Fatal("raw audio diagnostics ran without the APEX 6 waveform opt-in")
+ 	}
+ }
++
++func TestASBEnvelopePacingOptIn(t *testing.T) {
++	t.Setenv("ASB_PACE_USB_AUDIO", "0")
++	legacy, err := New(nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if legacy.PaceIsoOutTransfers() {
++		t.Fatal("legacy envelope timing unexpectedly paced")
++	}
++	t.Setenv("ASB_PACE_USB_AUDIO", "1")
++	paced, err := New(nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !paced.PaceIsoOutTransfers() {
++		t.Fatal("envelope pacing opt-in ignored")
++	}
++	if paced.audioWaveMode.Load() != audioWaveOff || legacy.PaceIsoOutTransfers() {
++		t.Fatal("timing option unexpectedly enabled waveforms or changed an existing device")
++	}
++	paced.audioWaveMode.Store(audioWave1k)
++	paced.audioWaveMode.Store(audioWaveOff)
++	if !paced.PaceIsoOutTransfers() {
++		t.Fatal("envelope pacing lost when waveforms disabled")
++	}
++}
+diff --git a/device/dualsense/device.go b/device/dualsense/device.go
+index a0016ca..745b958 100644
+--- a/device/dualsense/device.go
++++ b/device/dualsense/device.go
+@@ -7,6 +7,7 @@ import (
+ 	"log/slog"
+ 	"math"
+ 	"net"
++	"os"
+ 	"sync"
+ 	"sync/atomic"
+ 
+@@ -54,6 +55,7 @@ type DualSense struct {
+ 	audioWaveSamples     uint8
+ 	audioWaveSeq         uint32
+ 	audioWaveMode        atomic.Uint32
++	paceAudioEnvelopes   bool
+ 	audioWaveActiveMode  uint32
+ 	audioFir2kLeft       [2 * fir2kTapCount]int16
+ 	audioFir2kRight      [2 * fir2kTapCount]int16
+@@ -123,8 +125,9 @@ func new(o *device.CreateOptions, edge bool) (*DualSense, error) {
+ 	}
+ 
+ 	d := &DualSense{
+-		descriptor: cloneDescriptor(defaultDescriptor),
+-		metaState:  metaState,
++		descriptor:         cloneDescriptor(defaultDescriptor),
++		metaState:          metaState,
++		paceAudioEnvelopes: os.Getenv("ASB_PACE_USB_AUDIO") == "1",
+ 	}
+ 	d.descriptor.Device.IDProduct = DefaultPIDDS
+ 	if edge {

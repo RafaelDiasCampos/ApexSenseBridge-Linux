@@ -163,7 +163,7 @@ private:
 
 void testRumbleGain() {
     using namespace asb::dualsense;
-    for (unsigned percent : {0U, 50U, 100U, 125U, 150U, 200U, 201U, ~0U}) {
+    for (unsigned percent : {0U, 50U, 100U, 125U, 150U, 200U, 201U, 300U, 500U, 501U, ~0U}) {
         unsigned previous = 0;
         for (unsigned value = 0; value <= 255; ++value) {
             const auto actual = scaleRumbleStrength(static_cast<std::uint8_t>(value), percent);
@@ -183,14 +183,17 @@ void testRumbleGain() {
     }
     for (unsigned value = 1; value < 255; ++value) {
         unsigned previous = value;
-        for (unsigned percent = 100; percent <= 200; ++percent) {
+        for (unsigned percent = 100; percent <= 500; ++percent) {
             const auto actual = scaleRumbleStrength(static_cast<std::uint8_t>(value), percent);
             assert(actual >= previous);
             previous = actual;
         }
-        if (value < 250) assert(scaleRumbleStrength(static_cast<std::uint8_t>(value), 200) > value);
+        if (value < 250) assert(scaleRumbleStrength(static_cast<std::uint8_t>(value), 500) > value);
+        assert(scaleRumbleStrength(static_cast<std::uint8_t>(value), 501) ==
+               scaleRumbleStrength(static_cast<std::uint8_t>(value), 500));
     }
     assert(scaleRumbleStrength(100, 125) > 125);
+    assert(scaleRumbleStrength(10, 500) > scaleRumbleStrength(10, 200));
     assert(scaleRumbleStrength(217, 150) > 217 && scaleRumbleStrength(217, 200) > 250);
     auto* transport = new FakeTransport();
     asb::flydigi::Apex5Device device{asb::flydigi::TransportPtr(transport)};
@@ -212,7 +215,6 @@ void testRumbleGain() {
     feedback.leftEnergy = feedback.leftPeak = feedback.leftTransient = 65535;
     rumble.handle(feedback);
     assert(transport->writes.back()[5] == scaleRumbleStrength(217, 150) && transport->writes.back()[6] == 0);
-    assert(transport->writes.back()[5] > 217);
     feedback.leftEnergy = feedback.leftPeak = feedback.leftTransient = 0;
     rumble.handle(feedback);
     assert(transport->writes.back()[5] == 0 && transport->writes.back()[6] == 0);
@@ -261,6 +263,11 @@ void testThresholdAndTriggerIndependence() {
             assert(rumble.stats().lastLowFrequency == 0);
             assert(sentTriggers == baseline);
         }
+        // Clear the audio contribution first: the stronger default envelope can
+        // now exceed the HID level, and the two sources are intentionally mixed.
+        DualSenseFeedback silence{};
+        silence.kind = FeedbackKind::AudioHaptics;
+        rumble.handle(silence);
         // Threshold never gates conventional game rumble, even at 95%.
         DualSenseFeedback hid{};
         hid.enableBits1 = 0x01;
@@ -609,6 +616,39 @@ int main() {
         assert(latchedStats.lastLowFrequency == 0 && latchedStats.lastHighFrequency == 0);
         latched.poll();
         assert(latchedTransport->writes.size() == writesAfterBurst + 1);
+    }
+    {
+        auto* bandTransport = new FakeTransport();
+        asb::flydigi::Apex5Device bandDevice{asb::flydigi::TransportPtr(bandTransport)};
+        assert(bandDevice.verifyIdentity(error));
+        RumbleBridge bands(bandDevice);
+        DualSenseFeedback audio{};
+        audio.kind = FeedbackKind::AudioHaptics;
+        audio.hasAudioFrequencyBands = true;
+        // Low-frequency audio sent to the right grip still drives strong.
+        audio.rightEnergy = audio.rightPeak = audio.rightTransient = 65535;
+        audio.bandEnergy = audio.bandPeak = audio.bandTransient = {65535, 0};
+        bands.handle(audio);
+        assert(bandTransport->writes.back()[5] == 217 && bandTransport->writes.back()[6] == 0);
+        audio.bandEnergy = audio.bandPeak = audio.bandTransient = {};
+        bands.handle(audio);
+        assert(bandTransport->writes.back()[5] == 0 && bandTransport->writes.back()[6] == 0);
+        // High-frequency audio sent to the left grip still drives weak.
+        audio.rightEnergy = audio.rightPeak = audio.rightTransient = 0;
+        audio.leftEnergy = audio.leftPeak = audio.leftTransient = 65535;
+        audio.bandEnergy = audio.bandPeak = audio.bandTransient = {0, 65535};
+        bands.handle(audio);
+        assert(bandTransport->writes.back()[5] == 0 && bandTransport->writes.back()[6] == 217);
+        // Real HID rumble continues using the strong/weak byte mapping.
+        DualSenseFeedback hid{};
+        hid.enableBits1 = 1;
+        hid.rumbleLeft = 100;
+        hid.rumbleRight = 20;
+        bands.handle(hid);
+        assert(bandTransport->writes.back()[5] == 100 && bandTransport->writes.back()[6] == 217);
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
+        bands.poll();
+        assert(bandTransport->writes.back()[5] == 100 && bandTransport->writes.back()[6] == 20);
     }
     transport->failWrites = true;
     feedback.rumbleLeft = 1;

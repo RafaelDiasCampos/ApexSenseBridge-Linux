@@ -68,8 +68,9 @@ same receiver connected to the same port for recovery.
   controller's saved brightness.
 
 The VIIPER backend exposes the complete USB DualSense, including 48 kHz
-four-channel audio. Its ASB14 extensions provide audio envelope feedback for
-Apex 4/5 and standard Apex 6, and native waveform feedback for Apex 6 Pro.
+four-channel audio. Its ASB15 Linux extensions provide frequency-band envelope
+feedback for Apex 4/5 and standard Apex 6, and preserve native waveform feedback
+for Apex 6 Pro. Older ASB14 libraries keep the original spatial envelope mapping.
 1 kHz PCM is the default; `--pcm-rate 2000` opts into experimental 2 kHz
 rendering. UHID is still available for conventional HID feedback.
 
@@ -108,8 +109,9 @@ for the full backend. For a cached/pinned VIIPER checkout use
 `VIIPER_SOURCE_DIR=/path/to/VIIPER` (Make) or
 `-DASB_VIIPER_SOURCE_DIR=/path/to/VIIPER` (CMake). The build always uses
 VIIPER commit `6b71b148a2243fab77ee1a46f4e22e00bd7d5a04` and the upstream
-ASB14 patch, plus Linux-only attachment and connection cleanup patches. The shared library
-is loaded dynamically, so a missing library does not break a UHID build.
+ASB14 patch, plus Linux-only attachment, connection cleanup, USB/IP framing, optional
+envelope pacing and ASB15 frequency-band patches. The shared library is loaded dynamically, so a
+missing library does not break a UHID build.
 
 The [build action](https://github.com/RafaelDiasCampos/ApexSenseBridge-Linux/actions/workflows/linux.yml)
 compiles and tests Debug and Release builds on Ubuntu 24.04. Its downloadable
@@ -161,7 +163,7 @@ during a game, the bridge stops instead of silently replacing the game's device.
 On Arch Linux, install the optional runtime utilities and load the modules:
 
 ```sh
-sudo pacman -S usbip sudo
+sudo pacman -S usbip sudo libpulse
 sudo modprobe vhci-hcd
 sudo modprobe snd-usb-audio
 sudo modprobe hid-playstation
@@ -204,17 +206,71 @@ Audio haptics must be supplied by the game. Channels 1/2 are speaker/headphone
 audio and channels 3/4 are left/right haptics. Keep your usual speakers/headset
 as the default sound output; do not redirect the game's entire soundtrack to
 the controller. VIIPER has no physical speaker playback path in this bridge.
+
+By default the bridge uses `pactl` (PipeWire-Pulse or PulseAudio; Arch:
+`libpulse`, Debian/Ubuntu: `pulseaudio-utils`) to keep the matching virtual
+controller's sink at 100% (all channels, 0 dB) and unmuted. It checks
+approximately once per second on a separate worker, including when the sink
+appears late or is changed during gameplay. It never sets the default sink or
+touches unrelated speakers/headphones. This is best-effort; direct ALSA
+playback, game-specific stream volume and systems without pactl are unaffected.
+For PipeWire, the PulseAudio-compatible server (`pipewire-pulse`) must be
+running for this adjustment to work. The `pactl` tool is a runtime dependency
+of the volume lock, not of the standalone UHID backend.
+Use `--no-force-audio-volume` to leave the desktop mixer untouched or
+`--force-audio-volume` to explicitly enable the default. With `--verbose`,
+the bridge reports when the lock succeeds.
+
 For troubleshooting, check that `aplay -l` and PipeWire show the controller,
 and that `--verbose` or `--telemetry-json status.json` reports increasing
 `audio_frames` in a game with native DualSense audio haptics. Steam Input should
 be disabled. Some Wine/Proton versions and games may not select the audio
-endpoint. On an Apex 5 over its 2.4 GHz receiver, the USB/IP controller,
+endpoint. For testing PipeWire vs direct ALSA timing on conventional grip
+motors, launch with `ASB_PACE_USB_AUDIO=1 ApexSenseBridge --backend usbip --verbose`.
+This experimental opt-in paces USB isochronous completions to the audio packet
+clock without changing PCM waveform negotiation or haptic gain. Omit the
+environment variable to compare with the original timing. Verbose output also
+includes decoded audio envelope peaks and physical motor-write counts.
+On an Apex 5 over its 2.4 GHz receiver, the USB/IP controller,
 input/trigger/RGB feedback, four-channel ALSA card and direct rear-channel
-audio-to-rumble playback have been tested successfully. Physical motor
-separation was not established: native kernel and vendor rumble tests felt
-the same. Native game/Proton audio compatibility, other controller models
-and latency still need real-hardware validation. Automated tests simulate
-the patched C ABI and Linux device enumeration.
+audio-to-rumble playback have been tested successfully. The native rumble
+mapping is left/strong and right/weak, not two equivalent spatial actuators.
+Native game/Proton audio compatibility, other controller models, frequency
+band tuning and latency still need real-hardware validation. Automated tests
+simulate the patched C ABI and Linux device enumeration.
+
+### Frequency-based audio rumble
+
+For conventional rumble (Apex 4/5 and standard Apex 6 with kernel rumble), the
+ASB15 library separates the original 48 kHz rear-channel PCM into bands with
+a 100 Hz crossover, a 15 Hz DC/very-low-frequency cutoff and a 500 Hz upper
+cutoff. Each band uses RMS, peak and rising-transient measurements in the
+existing 5 ms envelope windows. The stronger measurement of the two haptic
+channels drives the corresponding motor, so duplicated or opposite-phase
+audio does not double or cancel the effect. Low frequencies drive the strong
+motor; high frequencies drive the weak motor, regardless of stereo side.
+The filter frequencies are initial tuning values, not the physical motor
+frequencies. Standard HID rumble still uses left/strong and right/weak.
+The conventional motor gain limit is 500%; the existing silence and timeout
+handling is unchanged. Apex 6 Pro retains 1/2 kHz stereo PCM and its spatial
+envelope fallback. ASB14 libraries still work with the former envelope mapping.
+
+With the bridge running in USB/IP mode, use ALSA's four-channel speaker test
+(replace `Controller` with the card ID from `aplay -l` if necessary):
+
+```sh
+# 40 Hz on either haptic channel: predominantly strong motor
+speaker-test -D hw:Controller,0 -c 4 -r 48000 -F S16_LE -t sine -f 40 -s 3 -S 30
+speaker-test -D hw:Controller,0 -c 4 -r 48000 -F S16_LE -t sine -f 40 -s 4 -S 30
+# 250 Hz on either haptic channel: predominantly weak motor
+speaker-test -D hw:Controller,0 -c 4 -r 48000 -F S16_LE -t sine -f 250 -s 3 -S 30
+speaker-test -D hw:Controller,0 -c 4 -r 48000 -F S16_LE -t sine -f 250 -s 4 -S 30
+```
+
+Compare the two frequencies and both haptic channels; a tone at the crossover
+may drive both motors. Stop each playback before starting the next. Use
+moderate amplitude initially. Rebuild both the executable and the patched
+library to enable the new conversion.
 
 ## Play
 

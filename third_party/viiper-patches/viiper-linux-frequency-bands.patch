@@ -1,0 +1,486 @@
+diff --git a/device/dualsense/asb_extensions.go b/device/dualsense/asb_extensions.go
+index 4a72953..4b543f3 100644
+--- a/device/dualsense/asb_extensions.go
++++ b/device/dualsense/asb_extensions.go
+@@ -3,6 +3,7 @@ package dualsense
+ import (
+ 	"encoding/binary"
+ 	"io"
++	"time"
+ 
+ 	"github.com/Alia5/VIIPER/usb"
+ 	"github.com/Alia5/VIIPER/usbip"
+@@ -43,17 +44,23 @@ func (f *ASBOutputState) MarshalBinary() ([]byte, error) {
+ }
+ 
+ type AudioHapticsState struct {
+-	Sequence       uint32
+-	LeftEnergy     uint16
+-	RightEnergy    uint16
+-	LeftPeak       uint16
+-	RightPeak      uint16
+-	LeftTransient  uint16
+-	RightTransient uint16
++	Sequence          uint32
++	LeftEnergy        uint16
++	RightEnergy       uint16
++	LeftPeak          uint16
++	RightPeak         uint16
++	LeftTransient     uint16
++	RightTransient    uint16
++	HasFrequencyBands bool
++	FrequencyBands    audioFrequencyBands
+ }
+ 
+ func (s *AudioHapticsState) MarshalBinary() ([]byte, error) {
+-	b := make([]byte, 16)
++	size := 16
++	if s.HasFrequencyBands {
++		size += 12
++	}
++	b := make([]byte, size)
+ 	binary.LittleEndian.PutUint32(b[0:4], s.Sequence)
+ 	binary.LittleEndian.PutUint16(b[4:6], s.LeftEnergy)
+ 	binary.LittleEndian.PutUint16(b[6:8], s.RightEnergy)
+@@ -61,6 +68,15 @@ func (s *AudioHapticsState) MarshalBinary() ([]byte, error) {
+ 	binary.LittleEndian.PutUint16(b[10:12], s.RightPeak)
+ 	binary.LittleEndian.PutUint16(b[12:14], s.LeftTransient)
+ 	binary.LittleEndian.PutUint16(b[14:16], s.RightTransient)
++	// Optional trailer: low/high RMS, peak and rising transient. Older
++	// clients accept the original 16-byte prefix without any changes.
++	if s.HasFrequencyBands {
++		for i := 0; i < 2; i++ {
++			binary.LittleEndian.PutUint16(b[16+2*i:], s.FrequencyBands.Energy[i])
++			binary.LittleEndian.PutUint16(b[20+2*i:], s.FrequencyBands.Peak[i])
++			binary.LittleEndian.PutUint16(b[24+2*i:], s.FrequencyBands.Transient[i])
++		}
++	}
+ 	return b, nil
+ }
+ 
+@@ -286,6 +302,7 @@ func (d *DualSense) UpdateASBInputState(data []byte) error {
+ 		return err
+ 	}
+ 	d.audioWaveMode.Store(asbWaveformMode(data[32]))
++	d.audioBandMode.Store(data[32]&0x20 != 0)
+ 	d.UpdateInputState(&state)
+ 	return nil
+ }
+@@ -359,9 +376,24 @@ func (d *DualSense) consumeAudioHaptics(data []byte) {
+ 	}
+ 	mode := d.audioWaveMode.Load()
+ 	waveformEnabled := mode != audioWaveOff
++	frequencyEnabled := !waveformEnabled && d.audioBandMode.Load()
+ 	d.audioMu.Lock()
+ 	defer d.audioMu.Unlock()
+ 	d.applyAudioWaveModeLocked(mode)
++	if frequencyEnabled != d.audioBandActive {
++		d.audioBandActive = frequencyEnabled
++		d.audioBands = asbFrequencyMeter{}
++		d.audioBandLastPacket = time.Time{}
++		d.resetAudioAccumulatorLocked()
++	}
++	if frequencyEnabled {
++		now := time.Now()
++		if d.audioBandLastPacket.IsZero() || now.Sub(d.audioBandLastPacket) >= 100*time.Millisecond {
++			d.audioBands = asbFrequencyMeter{}
++			d.resetAudioAccumulatorLocked()
++		}
++		d.audioBandLastPacket = now
++	}
+ 	for i := 0; i+7 < len(data); i += 8 {
+ 		frontLeft := absS16(int16(binary.LittleEndian.Uint16(data[i : i+2])))
+ 		frontRight := absS16(int16(binary.LittleEndian.Uint16(data[i+2 : i+4])))
+@@ -372,6 +404,9 @@ func (d *DualSense) consumeAudioHaptics(data []byte) {
+ 		d.audioFrontSum += uint64(frontLeft) + uint64(frontRight)
+ 		d.audioLeftSum += uint64(left)
+ 		d.audioRightSum += uint64(right)
++		if frequencyEnabled {
++			d.audioBands.push(leftSigned, rightSigned)
++		}
+ 		if waveformEnabled {
+ 			peaks := [4]uint16{frontLeft, frontRight, left, right}
+ 			for channel, peak := range peaks {
+@@ -445,6 +480,8 @@ func (d *DualSense) flushAudioHapticsLocked() {
+ 	frontAvg := d.audioFrontSum / uint64(d.audioFrames*2)
+ 	hapticAvg := (d.audioLeftSum + d.audioRightSum) / uint64(d.audioFrames*2)
+ 	if looksLikeSpeakerAudio(frontAvg, hapticAvg, d.audioFrontPeak, d.audioLeftPeak, d.audioRightPeak) {
++		// Do not carry filtered speaker leakage into the next haptic window.
++		d.audioBands = asbFrequencyMeter{}
+ 		d.resetAudioAccumulatorLocked()
+ 		return
+ 	}
+@@ -465,6 +502,10 @@ func (d *DualSense) flushAudioHapticsLocked() {
+ 		LeftPeak: leftPeak, RightPeak: rightPeak,
+ 		LeftTransient: leftTransient, RightTransient: rightTransient,
+ 	}}
++	if d.audioBandActive && d.audioBands.frames == d.audioFrames {
++		frame.Audio.HasFrequencyBands = true
++		frame.Audio.FrequencyBands = d.audioBands.measure()
++	}
+ 	d.audioLastLeft, d.audioLastRight = left, right
+ 	d.resetAudioAccumulatorLocked()
+ 	d.emitRawOutput(frame)
+@@ -473,6 +514,7 @@ func (d *DualSense) flushAudioHapticsLocked() {
+ func (d *DualSense) resetAudioAccumulatorLocked() {
+ 	d.audioFrames, d.audioFrontSum, d.audioLeftSum, d.audioRightSum = 0, 0, 0, 0
+ 	d.audioFrontPeak, d.audioLeftPeak, d.audioRightPeak = 0, 0, 0
++	d.audioBands.clearWindow()
+ }
+ 
+ func absS16(v int16) uint16 {
+diff --git a/device/dualsense/asb_frequency_bands.go b/device/dualsense/asb_frequency_bands.go
+new file mode 100644
+index 0000000..086812d
+--- /dev/null
++++ b/device/dualsense/asb_frequency_bands.go
+@@ -0,0 +1,105 @@
++package dualsense
++
++import "math"
++
++// The conventional motors have different frequency responses, not two
++// interchangeable spatial actuators. Split the original 48 kHz haptic PCM
++// before measuring its envelope, using an initial, hardware-tunable crossover.
++// These are analysis bands, not commanded motor rotation frequencies.
++const (
++	asbBandSampleRate = 48000.0
++	asbBandDCBlockHz  = 15.0
++	asbBandSplitHz    = 100.0
++	asbBandUpperHz    = 500.0
++)
++
++type asbBandCoefficients struct {
++	b0, b1, b2, a1, a2 float64
++}
++
++func asbBandButterworth(hz float64, highPass bool) asbBandCoefficients {
++	sin, cos := math.Sincos(2 * math.Pi * hz / asbBandSampleRate)
++	alpha := sin / math.Sqrt2 // Q = 1/sqrt(2), second-order Butterworth
++	a0 := 1 + alpha
++	b0, b1 := (1-cos)/2, 1-cos
++	if highPass {
++		b0, b1 = (1+cos)/2, -(1 + cos)
++	}
++	return asbBandCoefficients{b0 / a0, b1 / a0, b0 / a0, -2 * cos / a0, (1 - alpha) / a0}
++}
++
++var (
++	asbBandDC    = asbBandButterworth(asbBandDCBlockHz, true)
++	asbBandUpper = asbBandButterworth(asbBandUpperHz, false)
++	asbBandLow   = asbBandButterworth(asbBandSplitHz, false)
++	asbBandHigh  = asbBandButterworth(asbBandSplitHz, true)
++)
++
++type asbBandFilter struct{ z1, z2 float64 }
++
++func (f *asbBandFilter) push(x float64, c asbBandCoefficients) float64 {
++	y := c.b0*x + f.z1
++	f.z1 = c.b1*x - c.a1*y + f.z2
++	f.z2 = c.b2*x - c.a2*y
++	return y
++}
++
++type asbBandChannel struct {
++	dc, upper, low, high asbBandFilter
++	squares, peaks       [2]float64
++}
++
++func (c *asbBandChannel) push(sample int16) {
++	x := c.upper.push(c.dc.push(float64(sample), asbBandDC), asbBandUpper)
++	values := [2]float64{c.low.push(x, asbBandLow), c.high.push(x, asbBandHigh)}
++	for i, value := range values {
++		c.squares[i] += value * value
++		c.peaks[i] = math.Max(c.peaks[i], math.Abs(value))
++	}
++}
++
++// Order is low/strong then high/weak. Keep the underlying speaker/haptic
++// L/R measurements untouched for old clients and native waveform renderers.
++type audioFrequencyBands struct {
++	Energy, Peak, Transient [2]uint16
++}
++
++type asbFrequencyMeter struct {
++	channels   [2]asbBandChannel
++	lastEnergy [2]uint16
++	frames     uint32
++}
++
++func (m *asbFrequencyMeter) push(left, right int16) {
++	m.channels[0].push(left)
++	m.channels[1].push(right)
++	m.frames++
++}
++
++func (m *asbFrequencyMeter) measure() audioFrequencyBands {
++	var bands audioFrequencyBands
++	if m.frames == 0 {
++		return bands
++	}
++	for i := range bands.Energy {
++		// Measure each stereo channel independently. Mixing signed PCM could
++		// cancel out-of-phase effects; taking the louder RMS/peak also avoids
++		// doubling an effect that a game sends to both haptic channels.
++		rms := math.Sqrt(math.Max(m.channels[0].squares[i], m.channels[1].squares[i]) / float64(m.frames))
++		peak := math.Max(m.channels[0].peaks[i], m.channels[1].peaks[i])
++		bands.Energy[i] = scaleAudioEnergy(uint64(math.Round(rms)))
++		bands.Peak[i] = scaleAudioEnergy(uint64(math.Round(peak)))
++		if bands.Energy[i] > m.lastEnergy[i] {
++			bands.Transient[i] = bands.Energy[i] - m.lastEnergy[i]
++		}
++	}
++	m.lastEnergy = bands.Energy
++	return bands
++}
++
++func (m *asbFrequencyMeter) clearWindow() {
++	m.frames = 0
++	for i := range m.channels {
++		m.channels[i].squares, m.channels[i].peaks = [2]float64{}, [2]float64{}
++	}
++}
+diff --git a/device/dualsense/asb_frequency_bands_test.go b/device/dualsense/asb_frequency_bands_test.go
+new file mode 100644
+index 0000000..fc0b0b4
+--- /dev/null
++++ b/device/dualsense/asb_frequency_bands_test.go
+@@ -0,0 +1,179 @@
++package dualsense
++
++import (
++	"encoding/binary"
++	"math"
++	"testing"
++	"time"
++)
++
++func asbTone(frames int, frequency float64, left, right, speaker float64) []byte {
++	pcm := make([]byte, frames*8)
++	for i := 0; i < frames; i++ {
++		wave := math.Sin(2 * math.Pi * frequency * float64(i) / asbBandSampleRate)
++		for ch, gain := range [4]float64{speaker, speaker, left, right} {
++			binary.LittleEndian.PutUint16(pcm[i*8+ch*2:], uint16(int16(math.Round(gain*wave))))
++		}
++	}
++	return pcm
++}
++
++func asbBandDevice(t *testing.T) (*DualSense, *[]AudioHapticsState) {
++	t.Helper()
++	ds, err := New(nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	input := make([]byte, asbInputStateSize)
++	input[32] = 0x20
++	if err := ds.UpdateASBInputState(input); err != nil {
++		t.Fatal(err)
++	}
++	var states []AudioHapticsState
++	ds.SetRawOutputCallback(func(frame FeedbackFrame) {
++		if frame.Type == FeedbackFrameAudioHaptics {
++			states = append(states, frame.Audio)
++		}
++	})
++	return ds, &states
++}
++
++func asbSteadyBands(t *testing.T, hz, left, right float64, chunk int) audioFrequencyBands {
++	t.Helper()
++	ds, states := asbBandDevice(t)
++	pcm := asbTone(48000/4, hz, left, right, 0)
++	for i := 0; i < len(pcm); i += chunk * 8 {
++		ds.consumeAudioHaptics(pcm[i:min(i+chunk*8, len(pcm))])
++	}
++	if len(*states) != 50 {
++		t.Fatalf("expected 50 five-ms windows, got %d", len(*states))
++	}
++	// Aggregate five final windows; their phases and peaks differ for bass.
++	var maximum audioFrequencyBands
++	for _, state := range (*states)[45:] {
++		if !state.HasFrequencyBands {
++			t.Fatal("frequency trailer missing")
++		}
++		for b := range maximum.Energy {
++			maximum.Energy[b] = max(maximum.Energy[b], state.FrequencyBands.Energy[b])
++			maximum.Peak[b] = max(maximum.Peak[b], state.FrequencyBands.Peak[b])
++			maximum.Transient[b] = max(maximum.Transient[b], state.FrequencyBands.Transient[b])
++		}
++	}
++	return maximum
++}
++
++func TestASBFrequencyBandsRouteByFrequencyNotStereoSide(t *testing.T) {
++	for _, tc := range []struct {
++		hz   float64
++		want int
++	}{{40, 0}, {250, 1}} {
++		l := asbSteadyBands(t, tc.hz, 12000, 0, 48)
++		r := asbSteadyBands(t, tc.hz, 0, 12000, 240)
++		// Opposite phase and duplicated stereo must not cancel or double.
++		anti := asbSteadyBands(t, tc.hz, 12000, -12000, 73)
++		dual := asbSteadyBands(t, tc.hz, 12000, 12000, 480)
++		if l != r || l != anti || l != dual {
++			t.Fatalf("%g Hz depends on stereo side, phase, duplication or USB chunk boundaries: %+v %+v %+v %+v", tc.hz, l, r, anti, dual)
++		}
++		if l.Energy[tc.want] < 15000 || int(l.Energy[tc.want]) < 4*int(l.Energy[1-tc.want]) ||
++			int(l.Peak[tc.want]) < 4*int(l.Peak[1-tc.want]) {
++			t.Fatalf("%g Hz not preferentially routed to band %d: %+v", tc.hz, tc.want, l)
++		}
++	}
++	quiet := asbSteadyBands(t, 40, 4000, 0, 240)
++	loud := asbSteadyBands(t, 40, 12000, 0, 240)
++	if quiet.Energy[0] >= loud.Energy[0] || quiet.Peak[0] >= loud.Peak[0] {
++		t.Fatal("audio intensity not preserved")
++	}
++	high := asbSteadyBands(t, 4000, 12000, 0, 240)
++	if high.Peak[0] != 0 || high.Peak[1] > 1000 {
++		t.Fatalf("out-of-band audio not rejected: %+v", high)
++	}
++}
++
++func TestASBFrequencyBandsMixedSilenceAndReset(t *testing.T) {
++	ds, states := asbBandDevice(t)
++	// Two simultaneous effects on different haptic channels.
++	pcm := asbTone(12000, 40, 12000, 0, 0)
++	high := asbTone(12000, 250, 0, 12000, 0)
++	for i := 0; i < len(pcm); i += 8 {
++		copy(pcm[i+6:i+8], high[i+6:i+8])
++	}
++	ds.consumeAudioHaptics(pcm)
++	bands := (*states)[len(*states)-1].FrequencyBands
++	if bands.Peak[0] < 20000 || bands.Peak[1] < 20000 {
++		t.Fatalf("mixed bands lost: %+v", bands)
++	}
++	ds.consumeAudioHaptics(make([]byte, 12000*8))
++	if last := (*states)[len(*states)-1]; !last.HasFrequencyBands || last.FrequencyBands != (audioFrequencyBands{}) {
++		t.Fatalf("silence must clear both bands: %+v", last)
++	}
++
++	// DC should decay rather than producing indefinitely latched rumble.
++	dc := make([]byte, 12000*8)
++	for i := 0; i < len(dc); i += 8 {
++		binary.LittleEndian.PutUint16(dc[i+4:i+6], 0x8000)
++	}
++	ds.consumeAudioHaptics(dc)
++	if last := (*states)[len(*states)-1]; last.FrequencyBands != (audioFrequencyBands{}) {
++		t.Fatalf("DC must settle to zero: %+v", last)
++	}
++
++	before := len(*states)
++	ds.consumeAudioHaptics(asbTone(240, 40, 0, 0, 12000))
++	if len(*states) != before {
++		// Speaker-only frames may be dropped or zero; never generate rumble.
++		if last := (*states)[len(*states)-1]; last.FrequencyBands != (audioFrequencyBands{}) {
++			t.Fatalf("front speakers must not feed rumble: %+v", last)
++		}
++	}
++	ds.consumeAudioHaptics(pcm[:240*8])
++	ds.audioBandLastPacket = time.Now().Add(-time.Second)
++	ds.consumeAudioHaptics(make([]byte, 240*8))
++	if last := (*states)[len(*states)-1]; last.FrequencyBands != (audioFrequencyBands{}) {
++		t.Fatalf("new stream after timeout contains stale filter history: %+v", last)
++	}
++}
++
++func TestASBFrequencyBandWireCompatibility(t *testing.T) {
++	state := AudioHapticsState{Sequence: 0x12345678, LeftEnergy: 200, RightTransient: 400}
++	legacy, _ := state.MarshalBinary()
++	if len(legacy) != 16 {
++		t.Fatal("legacy prefix length changed")
++	}
++	state.HasFrequencyBands = true
++	state.FrequencyBands = audioFrequencyBands{[2]uint16{1, 2}, [2]uint16{3, 4}, [2]uint16{5, 6}}
++	extended, _ := state.MarshalBinary()
++	if len(extended) != 28 || string(extended[:16]) != string(legacy) {
++		t.Fatal("frequency trailer must preserve the legacy frame")
++	}
++	for i := 0; i < 6; i++ {
++		if binary.LittleEndian.Uint16(extended[16+2*i:]) != uint16(i+1) {
++			t.Fatal("wrong frequency wire order")
++		}
++	}
++
++	for _, mode := range []byte{0, 0x80, 0xc0, 0xa0, 0xe0} {
++		ds, states := asbBandDevice(t)
++		input := make([]byte, asbInputStateSize)
++		input[32] = mode
++		if err := ds.UpdateASBInputState(input); err != nil {
++			t.Fatal(err)
++		}
++		ds.consumeAudioHaptics(asbTone(480, 250, 12000, 0, 0))
++		if len(*states) != 2 || (*states)[0].HasFrequencyBands || (*states)[1].HasFrequencyBands {
++			t.Fatal("native PCM mode must keep its original envelopes")
++		}
++	}
++}
++
++func TestASBFrequencyBandsWithEnvelopePacing(t *testing.T) {
++	t.Setenv("ASB_PACE_USB_AUDIO", "1")
++	ds, states := asbBandDevice(t)
++	ds.consumeAudioHaptics(asbTone(480, 40, 12000, 0, 0))
++	if !ds.PaceIsoOutTransfers() || ds.audioWaveMode.Load() != audioWaveOff ||
++		len(*states) != 2 || !(*states)[0].HasFrequencyBands || !(*states)[1].HasFrequencyBands {
++		t.Fatal("envelope pacing must coexist with frequency-band feedback without enabling waveform capture")
++	}
++}
+diff --git a/device/dualsense/asb_waveform2k.go b/device/dualsense/asb_waveform2k.go
+index d5ceb42..a328d5b 100644
+--- a/device/dualsense/asb_waveform2k.go
++++ b/device/dualsense/asb_waveform2k.go
+@@ -3,6 +3,7 @@ package dualsense
+ import (
+ 	"encoding/binary"
+ 	"math"
++	"time"
+ )
+ 
+ const (
+@@ -141,6 +142,10 @@ func (d *DualSense) resetAudioWaveform2kOnStreamChange() {
+ 	defer d.audioMu.Unlock()
+ 	if d.audioWaveActiveMode == audioWave2k {
+ 		d.resetAudioWaveformLocked()
++	} else if d.audioBandActive {
++		d.audioBands = asbFrequencyMeter{}
++		d.audioBandLastPacket = time.Time{}
++		d.resetAudioAccumulatorLocked()
+ 	}
+ }
+ 
+diff --git a/device/dualsense/device.go b/device/dualsense/device.go
+index 745b958..fc5e36b 100644
+--- a/device/dualsense/device.go
++++ b/device/dualsense/device.go
+@@ -10,6 +10,7 @@ import (
+ 	"os"
+ 	"sync"
+ 	"sync/atomic"
++	"time"
+ 
+ 	"github.com/Alia5/VIIPER/device"
+ 	"github.com/Alia5/VIIPER/usb"
+@@ -47,6 +48,10 @@ type DualSense struct {
+ 	audioRightPeak       uint16
+ 	audioLastLeft        uint16
+ 	audioLastRight       uint16
++	audioBandMode        atomic.Bool
++	audioBandActive      bool
++	audioBands           asbFrequencyMeter
++	audioBandLastPacket  time.Time
+ 	audioDecimateFrames  uint32
+ 	audioDecimateLeft    int64
+ 	audioDecimateRight   int64
+diff --git a/lib/viiper/dualsense.go b/lib/viiper/dualsense.go
+index d19ebcc..8f99edf 100644
+--- a/lib/viiper/dualsense.go
++++ b/lib/viiper/dualsense.go
+@@ -297,7 +297,7 @@ func SetDualSenseDeviceState(handle C.DSDeviceHandle, state C.DSDeviceState) boo
+ //
+ //export GetVIIPERASBPatchVersion
+ func GetVIIPERASBPatchVersion() C.uint32_t {
+-	return 14
++	return 15
+ }
+ 
+ // SetDualSenseASBInputState updates a DualSense from ApexSenseBridge's compact

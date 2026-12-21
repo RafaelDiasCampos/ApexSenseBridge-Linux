@@ -12,12 +12,14 @@ template<class T>
     return static_cast<T>(static_cast<int>(value) * static_cast<int>((std::min)(percent, 100U)) / 100);
 }
 
+inline constexpr unsigned kMaxRumbleStrengthPercent = 500U;
+
 // Conventional grip-motor gain only. Never use this on signed PCM samples or
 // trigger force fields. At or below 100% it is linear; above, a saturating
 // curve lifts low/mid/high levels without hard clipping or wrapping.
 [[nodiscard]] inline std::uint8_t scaleRumbleStrength(std::uint8_t value,
                                                      unsigned percent) noexcept {
-    const unsigned capped = (std::min)(percent, 200U);
+    const unsigned capped = (std::min)(percent, kMaxRumbleStrengthPercent);
     if (capped <= 100U) {
         return static_cast<std::uint8_t>(static_cast<unsigned>(value) * capped / 100U);
     }

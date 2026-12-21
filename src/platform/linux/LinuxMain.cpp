@@ -65,6 +65,7 @@ struct BridgeContext {
           deadline(o.command == "bridge" && o.timed ? started + std::chrono::seconds(o.seconds) : Clock::time_point::max()),
           selector(o.device), idle(virtualPad, feedback) {
         virtualPad.setVerbose(o.verbose);
+        virtualPad.setForceAudioVolume(o.forceAudioVolume);
         if (!o.traceFile.empty()) {
             traceFile.open(o.traceFile, std::ios::out | std::ios::trunc);
             require(traceFile.is_open(), "Cannot open HID trace file: " + o.traceFile);
@@ -695,13 +696,24 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
                 const auto stats = feedbackBridge.triggerStats();
                 const auto rgb = lightbar ? lightbar->stats() : asb::dualsense::LightbarBridgeStats{};
                 const auto vibration = feedbackBridge.rumbleStats();
+                const auto motorWrites = device->rumbleWriteStats().writes;
                 sampleStatus();
                 // Capture values, never references to the mapper/device. Only the
                 // worker formats output and performs filesystem/terminal writes.
-                diagnostics.submit([snapshot = telemetry, stats, rgb, vibration, &traceFile, verbose = options.verbose] {
+                diagnostics.submit([snapshot = telemetry, stats, rgb, vibration, motorWrites, &traceFile, verbose = options.verbose] {
                     const auto& s = snapshot.status;
                     snapshot.write();
                     linux_backend::printPeriodicStatus(std::cout, s, verbose);
+                    if (verbose && vibration.audioFrames != 0) {
+                        std::cout << "Audio envelope: active/processed=" << vibration.audioActiveFrames
+                                  << '/' << vibration.audioFrames
+                                  << "; max energy L/R=" << vibration.maximumLeftEnergy << '/' << vibration.maximumRightEnergy
+                                  << "; max peak L/R=" << vibration.maximumLeftPeak << '/' << vibration.maximumRightPeak
+                                  << "; low/medium/high frames=" << vibration.audioLowFrames << '/' << vibration.audioMediumFrames << '/' << vibration.audioHighFrames
+                                  << "; last audio motors=" << unsigned(vibration.lastAudioLowFrequency) << '/' << unsigned(vibration.lastAudioHighFrequency)
+                                  << "; last requested motors=" << unsigned(vibration.lastLowFrequency) << '/' << unsigned(vibration.lastHighFrequency)
+                                  << "; physical motor writes=" << motorWrites << '\n' << std::flush;
+                    }
                     if (traceFile.is_open()) {
                         traceFile << "STATUS inputs=" << s.inputs << " outputs=" << s.outputs
                                   << " translations=" << stats.translated << " active=" << stats.active

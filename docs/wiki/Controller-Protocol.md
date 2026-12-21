@@ -290,7 +290,14 @@ feature requests fail rather than reporting fabricated success.
 The default backend instead tries VIIPER USB/IP, which exposes the composite
 USB HID and four-channel audio device. The ASB14 C ABI delivers HID output,
 5 ms audio energy/peak/transient envelopes and (for Apex 6 Pro) 8 ms 1/2 kHz
-stereo PCM blocks. A bounded, eventfd-woken feedback queue delivers these on
+stereo PCM blocks. The compatible ASB15 extension requests frequency envelopes
+using bit 5 of byte 32 of the ASB input frame in non-waveform mode; it appends
+six little-endian uint16 values to the existing type 0x02 payload (low/high
+RMS, low/high peak, low/high rising transient), leaving the first 16 bytes
+unchanged. The 48 kHz filters run separately on rear L/R at a 100 Hz crossover,
+and the larger channel measurements drive the low/strong and high/weak motors.
+Native HID rumble and PCM transport are unchanged. A bounded, eventfd-woken
+feedback queue delivers these on
 the Linux event loop. UHID fallback lacks the USB audio interface. Native
 DualSense support in the game and Proton is still required; Steam Input can
 hide native feedback.

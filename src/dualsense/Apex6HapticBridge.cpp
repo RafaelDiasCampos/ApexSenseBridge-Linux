@@ -41,6 +41,7 @@ haptics::HapticConfig apex6HapticConfig(haptics::HapticConfig config) noexcept {
     // APEX 6 voice coils retain low-level envelopes as well as native PCM.
     // Keep this policy inside the APEX 6 renderer for CLI/Tray/Playnite alike.
     config.activationThreshold = 0.0;
+    config.useFrequencyBands = false;
     return config;
 }
 

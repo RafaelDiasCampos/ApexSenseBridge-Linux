@@ -20,7 +20,8 @@ The Linux VIIPER integration uses upstream VIIPER commit
 `6b71b148a2243fab77ee1a46f4e22e00bd7d5a04` and the ASB14 patch from
 ReynArts/ApexSenseBridge stable commit
 `ccecef8b73312034e11766197ad015977347d4ec`, included in
-`third_party/viiper-patches/` together with Linux attachment and connection cleanup patches.
+`third_party/viiper-patches/` together with Linux attachment, connection cleanup, USB/IP framing, optional envelope pacing and
+ASB15 frequency-band extension patches.
 The library is optional when running UHID. The build script and pinned upstream
 source archive accompany distributed VIIPER binaries. HidHide, the Windows
 installer and Playnite remain excluded.

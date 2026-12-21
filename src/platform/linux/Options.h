@@ -14,6 +14,7 @@ namespace asb::platform::linux_backend {
 struct Options {
     Backend backend = Backend::Auto;
     unsigned pcmRate = 1000;
+    bool forceAudioVolume = true;
     std::string command = "bridge", device, traceFile, telemetryJson;
     unsigned strength = 100, seconds = 5, gyroStrength = 100, gyroYaw = 100, rumbleStrength = 100;
     unsigned leftMotor = 80, rightMotor = 80, level = 1;

@@ -1377,7 +1377,7 @@ void testApex6EnvelopeThresholdPolicy() {
     Apex6HapticBridge bridge(device, config, true);
     DualSenseFeedback feedback{};
     feedback.kind = FeedbackKind::AudioHaptics;
-    feedback.leftPeak = 5000; // Suppressed by the default APEX 4/5 processor.
+    feedback.leftPeak = 5000; // Suppressed by the caller's high conventional-motor threshold.
     bridge.handle(feedback);
     assert(bridge.stats().audioEnvelopeActive == 1);
     // The caller's config and conventional-motor behavior remain unchanged.

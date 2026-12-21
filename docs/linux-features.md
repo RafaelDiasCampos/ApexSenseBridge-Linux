@@ -19,7 +19,7 @@ for details, the software-only measurement and its limits.
 | --- | --- |
 | Adaptive trigger translation | Enabled in `bridge`; `--strength 0..100` or `--trigger-strength` |
 | Apex 5 trigger zone/rhythm emulation | On by default; `--no-zone-emulation` disables it |
-| Grip rumble amplification | Enabled; `--rumble-strength 0..200` or `--vibration-strength` |
+| Grip rumble amplification | Enabled; `--rumble-strength 0..500` or `--vibration-strength` |
 | RGB/lightbar synchronization | Apex 5 default; Pro opt-in via `--sync-lightbar`; `--lightbar-max-brightness 0..100` |
 | Native gyro and accelerometer | Enabled; `--gyro-strength 0..400` and additional `--gyro-yaw 0..400` |
 | Touchpad gesture profiles | Manual `--touchpad-profile NAME`, listed below |

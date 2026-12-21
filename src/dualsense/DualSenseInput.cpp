@@ -17,7 +17,8 @@ void writeI16(std::array<std::uint8_t, 33>& input, std::size_t offset,
 std::array<std::uint8_t, 33> buildViiperInput(
     const DualSenseInputState& state,
     bool captureAudioHapticsWaveform,
-    bool captureAudioHapticsWaveform2k) {
+    bool captureAudioHapticsWaveform2k,
+    bool captureAudioFrequencyBands) {
     std::array<std::uint8_t, 33> input{};
     input[0] = state.lx;
     input[1] = state.ly;
@@ -46,11 +47,13 @@ std::array<std::uint8_t, 33> buildViiperInput(
     writeI16(input, 29, state.accelZ);
     input[31] = state.batteryPercent;
     // The ASB wire adapter only uses the low charge-state bits. Bit 7 is an
-    // opt-in extension for raw haptic audio capture, so legacy sessions keep
-    // producing exactly the same 33-byte input packet.
+    // opt-in extension for raw haptic audio capture. Bit 6 selects 2 kHz
+    // PCM, and bit 5 requests frequency envelopes instead of spatial ones.
+    // Neither extension changes the 33-byte input packet length.
     input[32] = static_cast<std::uint8_t>(
         state.chargeState | (captureAudioHapticsWaveform ? 0x80 : 0) |
-        (captureAudioHapticsWaveform && captureAudioHapticsWaveform2k ? 0x40 : 0));
+        (captureAudioHapticsWaveform && captureAudioHapticsWaveform2k ? 0x40 : 0) |
+        (!captureAudioHapticsWaveform && captureAudioFrequencyBands ? 0x20 : 0));
     return input;
 }
 

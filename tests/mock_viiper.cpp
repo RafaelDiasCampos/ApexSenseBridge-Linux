@@ -9,11 +9,12 @@ using LogCallback = void(*)(int, const char*);
 static RawCallback callback, savedCallback;
 static std::uintptr_t context, savedContext;
 static bool failAttach;
+static std::uint32_t patchVersion = 15;
 static int openServers, openBuses, openDevices;
 static std::array<std::uint8_t, 33> input;
 
 extern "C" {
-std::uint32_t GetVIIPERASBPatchVersion() { return 14; }
+std::uint32_t GetVIIPERASBPatchVersion() { return patchVersion; }
 std::uint8_t NewUSBServerASBLoopback(void*, Handle* out, LogCallback) { ++openServers; *out = 1; return true; }
 std::uint8_t CloseUSBServer(Handle) { --openServers; return true; }
 std::uint8_t CreateUSBBus(Handle, std::uint32_t* out) { ++openBuses; *out = 1; return true; }
@@ -36,6 +37,7 @@ std::uint8_t SetDualSenseASBRawOutputCallback(Handle, RawCallback cb, std::uintp
 void MockEmit(const std::uint8_t* bytes, std::uint32_t size) { if (callback) callback(context, bytes, size); }
 void MockEmitLate(const std::uint8_t* bytes, std::uint32_t size) { if (savedCallback) savedCallback(savedContext, bytes, size); }
 const std::uint8_t* MockInput() { return input.data(); }
+void MockPatchVersion(std::uint32_t version) { patchVersion = version; }
 void MockFailAttach(bool fail) { failAttach = fail; }
 int MockOpenResources() { return openServers + openBuses + openDevices; }
 }

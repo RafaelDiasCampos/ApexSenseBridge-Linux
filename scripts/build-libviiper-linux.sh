@@ -31,12 +31,16 @@ git apply --check "$repo_dir/third_party/viiper-patches/viiper-linux-cleanup.pat
 git apply "$repo_dir/third_party/viiper-patches/viiper-linux-cleanup.patch"
 git apply --check "$repo_dir/third_party/viiper-patches/viiper-linux-framing.patch"
 git apply "$repo_dir/third_party/viiper-patches/viiper-linux-framing.patch"
+git apply --check "$repo_dir/third_party/viiper-patches/viiper-linux-envelope-pacing.patch"
+git apply "$repo_dir/third_party/viiper-patches/viiper-linux-envelope-pacing.patch"
+git apply --check "$repo_dir/third_party/viiper-patches/viiper-linux-frequency-bands.patch"
+git apply "$repo_dir/third_party/viiper-patches/viiper-linux-frequency-bands.patch"
 if [[ "${ASB_VIIPER_TEST:-0}" == 1 ]]; then
     GOTOOLCHAIN=local go test ./device/dualsense ./internal/server/usb
 fi
 # Build in a temporary directory, so a failed build never replaces a valid .so.
 CGO_ENABLED=1 GOTOOLCHAIN=local go build -buildmode=c-shared -trimpath -buildvcs=false \
-    -ldflags '-s -w -buildid=asb-libviiper-v0.7.0-asb14-linux' \
+    -ldflags '-s -w -buildid=asb-libviiper-v0.7.0-asb15-linux' \
     -o "$work/libVIIPER.so" ./lib/viiper
 git -C "$checkout" archive "$revision" | gzip -n > "$work/viiper-base.tar.gz"
 install -m 0644 "$work/viiper-base.tar.gz" "$(dirname -- "$output")/viiper-base.tar.gz"

@@ -12,15 +12,19 @@
 int main() {
     using namespace asb;
 
+    const haptics::HapticConfig defaults{};
+    assert(defaults.activationThreshold == 0.12);
+    assert(defaults.outputGain == 0.85);
+    assert(defaults.energyWeight == 0.16 && defaults.peakWeight == 0.50 && defaults.transientWeight == 0.34);
     haptics::HapticProcessor processor;
     dualsense::DualSenseFeedback feedback{};
     feedback.kind = dualsense::FeedbackKind::AudioHaptics;
 
     assert(processor.process(feedback) == haptics::MotorLevels{});
 
-    feedback.leftEnergy = 500;
-    feedback.leftPeak = 700;
-    feedback.leftTransient = 250;
+    feedback.leftEnergy = 200;
+    feedback.leftPeak = 300;
+    feedback.leftTransient = 100;
     assert(processor.process(feedback) == haptics::MotorLevels{});
 
     feedback.leftEnergy = 65535;
@@ -42,12 +46,13 @@ int main() {
     feedback = {};
     feedback.kind = dualsense::FeedbackKind::AudioHaptics;
     feedback.leftPeak = 5000;
-    assert(processor.process(feedback).lowFrequency == 0);
+    const auto weak = processor.process(feedback).lowFrequency;
+    assert(weak == 0);
     feedback.leftPeak = 20000;
     const auto subtle = processor.process(feedback).lowFrequency;
     feedback.leftPeak = 50000;
     const auto strong = processor.process(feedback).lowFrequency;
-    assert(subtle > 0);
+    assert(subtle > weak);
     assert(strong > subtle);
 
     haptics::HapticConfig openGate{};
@@ -56,15 +61,15 @@ int main() {
     feedback.leftPeak = 5000;
     assert(openProcessor.process(feedback).lowFrequency > 0);
 
-    // Threshold 0 keeps the original linear mapping exactly.
+    // Threshold 0 maps the weighted input without gating.
     for (unsigned peak = 0; peak <= 65535; peak += 97) {
         feedback = {};
         feedback.kind = dualsense::FeedbackKind::AudioHaptics;
         feedback.leftPeak = static_cast<std::uint16_t>(peak);
-        const double unit = peak <= 700 ? 0.0 : (peak - 700.0) / (65535.0 - 700.0);
+        const double unit = peak <= 300 ? 0.0 : (peak - 300.0) / (65535.0 - 300.0);
         const double combined = std::clamp(unit * 0.50, 0.0, 1.0);
         const auto expected = static_cast<std::uint8_t>(
-            std::lround(std::pow(combined, 0.72) * 0.85 * 255.0));
+            std::lround(std::pow(combined, defaults.responseCurve) * defaults.outputGain * 255.0));
         assert(openProcessor.process(feedback).lowFrequency == expected);
     }
 
@@ -91,6 +96,30 @@ int main() {
     }
     assert(fadedBelowThreshold);
     assert(previous == 217);
+
+    // Band measurements override spatial envelopes, including an explicit
+    // silent band frame (e.g. DC or out-of-band PCM). Old frames still work.
+    feedback = {};
+    feedback.kind = dualsense::FeedbackKind::AudioHaptics;
+    feedback.rightEnergy = feedback.rightPeak = feedback.rightTransient = 65535;
+    feedback.hasAudioFrequencyBands = true;
+    feedback.bandEnergy = feedback.bandPeak = feedback.bandTransient = {65535, 0};
+    assert(processor.process(feedback) == (haptics::MotorLevels{217, 0}));
+    feedback.leftEnergy = feedback.leftPeak = feedback.leftTransient = 65535;
+    feedback.rightEnergy = feedback.rightPeak = feedback.rightTransient = 0;
+    feedback.bandEnergy = feedback.bandPeak = feedback.bandTransient = {0, 65535};
+    assert(processor.process(feedback) == (haptics::MotorLevels{0, 217}));
+    feedback.bandEnergy = feedback.bandPeak = feedback.bandTransient = {40000, 40000};
+    const auto both = processor.process(feedback);
+    assert(both.lowFrequency > 0 && both.lowFrequency == both.highFrequency);
+    feedback.bandEnergy = feedback.bandPeak = feedback.bandTransient = {};
+    assert(processor.process(feedback) == haptics::MotorLevels{});
+    haptics::HapticConfig spatialConfig{};
+    spatialConfig.useFrequencyBands = false;
+    assert(haptics::HapticProcessor(spatialConfig).process(feedback) ==
+           (haptics::MotorLevels{217, 0}));
+    feedback.hasAudioFrequencyBands = false;
+    assert(processor.process(feedback) == (haptics::MotorLevels{217, 0}));
 
     feedback.kind = dualsense::FeedbackKind::HidOutput;
     assert(processor.process(feedback) == haptics::MotorLevels{});

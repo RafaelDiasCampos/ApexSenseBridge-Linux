@@ -113,8 +113,10 @@ or the time per RGB color (1–30 seconds).
 Use `--seconds 2` for a shorter test. Normal game rumble uses the DualSense's
 compatible-vibration output commands, with independent left/heavy and
 right/light motor levels. `bridge --rumble-strength 50` reduces rumble to 50%;
-`0` disables it, and values up to 200 are supported. This is standard motor
-rumble; native audio haptics require the VIIPER USB/IP backend (see the
+`0` disables it, and values up to 500 amplify conventional grip motor commands, including PCM-to-motor
+feedback. Amplification saturates at the hardware maximum; it does not increase
+trigger force or raw Apex 6 Pro PCM gain. Native audio haptics require the
+VIIPER USB/IP backend (see the
 [README audio setup](../README.md#audio-haptics-and-backend-selection)).
 
 Motion passes through the native DualSense sensor reports and Linux sensor
