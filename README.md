@@ -87,20 +87,28 @@ git clone https://github.com/RafaelDiasCampos/ApexSenseBridge-Linux.git
 cd ApexSenseBridge-Linux
 make VIIPER=ON
 make test VIIPER=ON
-sudo make install
+sudo make PREFIX=/usr install
 sudo make install-udev
 ```
 
-`make install` installs `ApexSenseBridge` and `apexsensebridge-steam` in
-`/usr/local/bin`, plus licenses and setup files in `/usr/local/share/ApexSenseBridge`.
+With `PREFIX=/usr`, `make install` puts `ApexSenseBridge` and
+`apexsensebridge-steam` in `/usr/bin`, plus licenses and setup files under
+`/usr/share/ApexSenseBridge`. This matches the Arch package install path.
 Build as your normal user first; the install target never compiles as root.
 `install-udev` installs the device permission rule and a module-load file for
 future boots. Complete the one-time setup below before running.
 
 For a user-only binary installation, use `make install PREFIX="$HOME/.local"`;
-the system device-permission setup still needs administrator access. CMake users
-can keep using `cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release`,
-`cmake --build build-linux --parallel` and `cmake --install build-linux --prefix PATH`.
+the system device-permission setup still needs administrator access. For a
+system install with the same `/usr/bin` path as the Arch package, configure
+CMake with `/usr` explicitly:
+
+```sh
+cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build-linux --parallel
+sudo cmake --install build-linux
+```
+
 `BUILD_DIR`, `BUILD_TYPE`, `JOBS`, `PREFIX` and staging `DESTDIR` are configurable
 in the Makefile. Use `-DBUILD_TESTING=OFF` with CMake to build only the native
 bridge without the Python test dependency. Use `make VIIPER=OFF` for an
@@ -307,7 +315,7 @@ After installation and device setup, open the game's **Properties → General �
 Launch Options** and enter:
 
 ```text
-/usr/local/bin/apexsensebridge-steam -- %command%
+/usr/bin/apexsensebridge-steam -- %command%
 ```
 
 Also set **Properties → Controller → Disable Steam Input**, and enable native
@@ -323,8 +331,8 @@ that appears after they start.
 Bridge settings go before `--`. Existing game wrappers go after it:
 
 ```text
-/usr/local/bin/apexsensebridge-steam --touchpad-profile warframe -- %command%
-/usr/local/bin/apexsensebridge-steam --strength 75 -- gamemoderun %command%
+/usr/bin/apexsensebridge-steam --touchpad-profile warframe -- %command%
+/usr/bin/apexsensebridge-steam --strength 75 -- gamemoderun %command%
 ```
 
 Use an absolute path for a custom installation, for example
