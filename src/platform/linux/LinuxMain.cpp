@@ -376,6 +376,16 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         (options.command == "test-rumble" && !realtime);
     if (apex6 && needsMappedInput)
         controllerRequire(mappedInput.open(device->info(), options.command == "bridge" && options.grab, error), error);
+    // On Apex 5 in PC/XInput mode, route grip rumble through the separate xpad
+    // FF_RUMBLE interface so high-rate vibration cannot starve vendor HID raw input.
+    std::optional<linux_backend::EvdevInput> apex5NativeRumble;
+    if (apex5 && options.command == "bridge") {
+        std::string nativeRumbleError;
+        auto& candidate = apex5NativeRumble.emplace();
+        if (!candidate.open(device->info(), options.grab, nativeRumbleError) || !candidate.hasRumble()) {
+            apex5NativeRumble.reset();
+        }
+    }
     asb::flydigi::ProfileStatus profile{};
     asb::flydigi::InputTransportStatus transport{};
     if (manageProfile) {
@@ -406,6 +416,7 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
             controllerRequire(device->stopRumble(error), error);
         }
         auto& feedbackBridge = restore.enableFeedback(options);
+        if (apex5NativeRumble) feedbackBridge.enableEvdevRumble(apex5NativeRumble->nativeHandle());
         if (apex6 && !realtime && mappedInput.hasRumble()) feedbackBridge.enableEvdevRumble(mappedInput.nativeHandle());
         if (apex6 && !realtime && !mappedInput.hasRumble()) {
             telemetry.status.feedbackBackend = "unavailable";
@@ -589,7 +600,9 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
         }
 
         linux_backend::EvdevGrab grab;
-        if (options.grab) controllerRequire(grab.acquire(device->info(), error, apex6 ? mappedInput.path() : ""), error);
+        const std::string alreadyGrabbed = apex6 ? mappedInput.path()
+            : (apex5NativeRumble ? apex5NativeRumble->path() : std::string{});
+        if (options.grab) controllerRequire(grab.acquire(device->info(), error, alreadyGrabbed), error);
         else std::cerr << "Exclusive physical input disabled; duplicate game input is possible.\n";
         // No feedback callback may wait behind a whole RGB transaction. Wireless
         // pacing is retained; wired writes also run off the input/event thread.
@@ -631,6 +644,8 @@ int runAttempt(BridgeContext& context, const asb::HidDeviceInfo* chosen = nullpt
             std::cout << "Touchpad profile: " << asb::dualsense::touchpadGestureProfileName(options.touchpadProfile)
                       << "; onboard profile: " << (manageProfile ? std::to_string(activeSlot + 1) : "unmodified") << '\n' << std::flush;
             std::cout << "Feedback: " << telemetry.status.feedbackBackend << "; motion: " << (telemetry.status.motionSupported ? "enabled" : "unavailable") << "; RGB: " << (telemetry.status.rgbSupported ? "available" : "unavailable on this model") << "\n" << std::flush;
+            if (apex5NativeRumble)
+                std::cout << "Rumble backend: native kernel FF_RUMBLE (" << apex5NativeRumble->path() << ")\n" << std::flush;
         }
         if (traceFile.is_open()) std::cout << "HID trace: " << options.traceFile << '\n' << std::flush;
         auto lastStatus = Clock::now();
