@@ -31,6 +31,7 @@ public:
     std::uint64_t hapticFrames() const;
     void setLogHandler(std::function<void(std::string_view)> handler);
     void enableEvdevRumble(int fd);
+    void enableEvdevRumble(EvdevRumble::Writer writer);
 private:
     flydigi::Apex5Device& device_;
     Options options_;

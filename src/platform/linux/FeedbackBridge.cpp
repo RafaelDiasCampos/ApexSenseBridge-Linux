@@ -25,16 +25,23 @@ bool FeedbackBridge::stop(std::string& error) {
     if (stopped_) return true;
     stopped_ = true;
     if (apex6_) return apex6_->stop(error);
-    if (evdev_) return evdev_->stop(error);
     if (triggers_) triggers_->quiesce();
     device_.stopAsyncWrites();
     std::string triggerError, rumbleError;
     const bool triggerOk = !triggers_ || device_.clearAll(triggerError);
-    const bool rumbleOk = !rumble_ || device_.stopRumble(rumbleError);
+    const bool rumbleOk = evdev_ ? evdev_->stop(rumbleError)
+                                 : (!rumble_ || device_.stopRumble(rumbleError));
     error = triggerError + (triggerError.empty() || rumbleError.empty() ? "" : "; ") + rumbleError;
     return triggerOk && rumbleOk;
 }
-void FeedbackBridge::enableEvdevRumble(int fd) { evdev_ = std::make_unique<EvdevRumble>(fd, options_.rumbleStrength); }
+void FeedbackBridge::enableEvdevRumble(int fd) {
+    evdev_ = std::make_unique<EvdevRumble>(fd, options_.rumbleStrength);
+    rumble_.reset();
+}
+void FeedbackBridge::enableEvdevRumble(EvdevRumble::Writer writer) {
+    evdev_ = std::make_unique<EvdevRumble>(std::move(writer), options_.rumbleStrength);
+    rumble_.reset();
+}
 bool FeedbackBridge::failed() const { return (triggers_ && triggers_->failed()) || (rumble_ && rumble_->failed()) || (apex6_ && apex6_->failed()) || (evdev_ && evdev_->failed()); }
 std::string FeedbackBridge::error() const {
     if (triggers_ && triggers_->failed()) return triggers_->error();

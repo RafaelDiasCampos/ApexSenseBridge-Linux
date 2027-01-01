@@ -232,6 +232,53 @@ void kernelRumble() {
     assert(calls.front()==std::make_pair(160U*257,65535U) && calls.back()==std::make_pair(0U,0U));
 }
 
+void apex5KernelRumble() {
+    auto* wire = new Controller(5);
+    flydigi::Apex5Device device{flydigi::TransportPtr(wire)};
+    std::string error;
+    assert(device.verifyIdentity(error));
+    Options options;
+    FeedbackBridge feedback(device, options);
+    feedback.setLogHandler([](auto) {});
+    std::mutex mutex;
+    std::vector<std::pair<unsigned, unsigned>> ffCalls;
+    feedback.enableEvdevRumble([&](std::uint16_t left, std::uint16_t right, std::string&) {
+        std::lock_guard lock(mutex);
+        ffCalls.emplace_back(left, right);
+        return true;
+    });
+    assert(feedback.start(error));
+    dualsense::DualSenseFeedback command;
+    command.enableBits1 = 15;
+    command.rumbleLeft = 80;
+    command.rumbleRight = 50;
+    command.leftTriggerEffect = {0x21, 0xfc, 3};
+    command.rightTriggerEffect = command.leftTriggerEffect;
+    feedback.updateTriggerPositions(255, 255);
+    feedback.handle(command);
+    std::this_thread::sleep_for(90ms);
+    assert(!feedback.failed());
+    assert(feedback.triggerStats().translated >= 2 && feedback.rumbleStats().updates >= 1);
+    assert(feedback.stop(error));
+    {
+        std::lock_guard lock(mutex);
+        assert(ffCalls.size() >= 2);
+        assert(ffCalls.front() == std::make_pair(80U * 257, 50U * 257));
+        assert(ffCalls.back() == std::make_pair(0U, 0U));
+    }
+    const auto writes = wire->writes();
+    unsigned triggerWrites = 0, rumbleWrites = 0;
+    for (const auto& data : writes) {
+        if (data.size() >= 4 && data[0] == 3 && data[1] == 0x5a && data[2] == 0xa5) {
+            if (data[3] == flydigi::kCmdSetForceTrigger) ++triggerWrites;
+            if (data[3] == flydigi::kCmdSetRumble) ++rumbleWrites;
+        }
+    }
+    // Triggers use vendor HID (including clearAll on stop), while rumble stays off vendor HID.
+    assert(triggerWrites >= 4);
+    assert(rumbleWrites == 0);
+}
+
 void descriptors() {
     const std::array<std::uint8_t,19> unnumbered{6,0xa0,0xff,9,1,0xa1,1,0x75,8,0x95,32,0x81,2,0x91,2,0xb1,2,0xc0,0};
     // Remove the final padding byte (not a descriptor item).
@@ -241,6 +288,6 @@ void descriptors() {
 }
 }
 int main() {
-    models(); apex4Input(); diagnosticGain(); mappedInput(); pump6(); kernelRumble(); descriptors();
+    models(); apex4Input(); diagnosticGain(); mappedInput(); pump6(); kernelRumble(); apex5KernelRumble(); descriptors();
     std::cout << "Apex 4/5/6/Pro identity guards, model feedback, V1 motion, evdev edges/idle/trigger axes and kernel rumble passed\n";
 }
