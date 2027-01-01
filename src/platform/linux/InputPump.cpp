@@ -89,7 +89,23 @@ bool InputPump::step(const VirtualPad::Handler& feedback, const Observer& observ
     }
     if (!pad_.started()) { error = "Virtual DualSense stopped unexpectedly."; return false; }
     if (now - lastSent_ >= 1ms) {
-        if (!pad_.update(pipeline_.render(physical_, now), error)) return false;
+        auto state = physical_;
+        // If a continuous raw stream goes silent (controller freeze/drop),
+        // release sticks, gyro and triggers after 250 ms instead of holding
+        // full steering/throttle until the 1500 ms reconnect watchdog trips.
+        if (!evdev_ && now - lastInput_ >= 250ms) {
+            const dualsense::DualSenseInputState neutral{};
+            state.lx = neutral.lx;
+            state.ly = neutral.ly;
+            state.rx = neutral.rx;
+            state.ry = neutral.ry;
+            state.l2 = 0;
+            state.r2 = 0;
+            state.buttons &= static_cast<std::uint16_t>(
+                ~(dualsense::button::kL2 | dualsense::button::kR2));
+            state.gyroX = state.gyroY = state.gyroZ = 0;
+        }
+        if (!pad_.update(pipeline_.render(state, now), error)) return false;
         lastSent_ = now;
         ++stats_.heartbeats;
     }
